@@ -15,19 +15,19 @@ FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "statements"
 PROFILES = load_profiles()
 
 DEBIT = """\
-                         Statement Period 10/01/25 - 10/31/25   Pat Example
+                         Statement Period 03/01/19 - 03/31/19   Pat Example
                          Account Number **********0000          1 Example St
         Pat Example's
         Debit Statement
         1 Example Plaza | current.com | help@example.test
         Date    Description                          Debits     Credits     Balance
                 Starting Balance                                             $0.00
-        10/03/25 Deposit from EXAMPLE PAYROLL 0001                $700.00     $700.00
-        10/03/25 Internal Transfer to Secured Account  -$700.00               $0.00
-        10/06/25 Withdrawal to Example Utility 0002     -$12.00              -$12.00
-        10/06/25 Internal Transfer from Secured Account            $12.00       $0.00
-        10/31/25 Paycheck Advance                                  $50.00      $50.00
-                Ending Balance                                               $50.00
+        03/04/19 Example Deposit One                              $800.00     $800.00
+        03/04/19 Example Transfer Out                  -$800.00               $0.00
+        03/07/19 Example Withdrawal One                 -$20.00              -$20.00
+        03/07/19 Example Transfer In                               $20.00       $0.00
+        03/28/19 Example Advance                                   $40.00      $40.00
+                Ending Balance                                               $40.00
         Savings Pod
         "Example Pod"
         Date    Description                          Debits     Credits     Balance
@@ -39,36 +39,36 @@ NFCU_DEPOSIT = """\
         Summary  of your deposit accounts
         Statement of Account
         Statement Period
-        01/06/26 - 02/08/26
-        Flagship Checking - 1234560001
+        02/04/19 - 03/05/19
+        Flagship Checking - 0000000001
         Date Transaction Detail           Amount($)   Balance($)
-        01-06 Beginning Balance                          100.00
-        01-10 Debit Card Purchase 0000 01-09-26 Example Shop      5.98 -     94.02
-        01-12 Deposit Example Payroll                           50.00      144.02
-        02-03 Debit Card Purchase 0000 02-02-26 A Very Long Merchant Name Example Town EX
-              Example               20.00 -     124.02
-        02-08 Ending Balance                                              124.02
-        Debit Card Summary
-        01-10                 Example Shop     5.98
-        Membership Savings - 1234560002
+        02-04 Beginning Balance                          200.00
+        02-10 Example Card Purchase 0000 02-09-19 Example Shop One      10.00 -    190.00
+        02-12 Example Deposit                                   50.00      240.00
+        03-03 Example Card Purchase 0000 03-02-19 Example Long Merchant Name Example Town EX
+              Example               30.00 -     210.00
+        03-05 Ending Balance                                              210.00
+        Example Card Summary
+        02-10                 Example Shop One    10.00
+        Membership Savings - 0000000002
         Date Transaction Detail           Amount($)   Balance($)
-        01-06 Beginning Balance                          5.00
-        02-08 Ending Balance                              5.00
+        02-04 Beginning Balance                          8.00
+        03-05 Ending Balance                              8.00
 """
 
 NFCU_CARD = """\
         SUMMARY OF ACCOUNT ACTIVITY    Navy Federal
-        Statement Closing Date 10/06/2026
+        Statement Closing Date 05/06/2019
         ACCOUNT NUMBER      xxx xxxx xxxx 0000
-        Previous Balance  $100.00 New Balance   $135.00
+        Previous Balance  $200.00 New Balance   $245.00
         TRANSACTIONS
         PAYMENTS AND CREDITS
         Trans Date Post Date Reference No. Description Submitted By Amount
-        09/11/26 09/11/26 7379550625 PAYMENT RECEIVED xxx xxxx xxxx 0000  $60.00
+        04/11/19 04/11/19 0000000001 EXAMPLE PAYMENT xxx xxxx xxxx 0000  $80.00
         TRANSACTIONS
         Trans Date Post Date Reference No. Description Amount
-        10/02/26 10/05/26 P58QJ310239AFT Example Shop SC       $90.00
-        10/03/26 10/05/26 E88QJ381543A8L Example Cafe NC       $5.00
+        04/20/19 04/22/19 EXAMPLEREF0001 Example Shop One EX       $100.00
+        04/25/19 04/26/19 EXAMPLEREF0002 Example Shop Two EX       $25.00
         INTEREST CHARGED
         INTEREST CHARGE-PURCHASES                              $0.00
 """
@@ -130,9 +130,9 @@ def test_current_debit_main_account_and_pod_reconcile_as_separate_blocks() -> No
     assert [b.reconciliation.status for b in st.blocks] == ["reconciled", "reconciled"]
     main = st.blocks[0]
     assert main.account_last4 == "0000"
-    assert main.txn_sum == Decimal("50.00")
-    withdrawal = next(t for t in main.txns if t.description.startswith("Withdrawal"))
-    assert withdrawal.amount == Decimal("-12.00")
+    assert main.txn_sum == Decimal("40.00")
+    withdrawal = next(t for t in main.txns if t.description.startswith("Example Withdrawal"))
+    assert withdrawal.amount == Decimal("-20.00")
     assert "example" not in st.blocks[1].key  # pod label is hashed
 
 
@@ -142,35 +142,35 @@ def test_navy_federal_deposit_reconciles_with_wrapped_row_and_summary_section_ig
     checking, savings = st.blocks
     assert checking.account_last4 == "0001"
     assert [t.amount for t in checking.txns] == [
-        Decimal("-5.98"),
+        Decimal("-10.00"),
         Decimal("50.00"),
-        Decimal("-20.00"),
+        Decimal("-30.00"),
     ]
-    assert checking.opening_balance == Decimal("100.00")
-    assert checking.closing_balance == Decimal("124.02")
+    assert checking.opening_balance == Decimal("200.00")
+    assert checking.closing_balance == Decimal("210.00")
     assert all(b.reconciliation.status == "reconciled" for b in st.blocks)
     assert savings.txns == ()
-    assert checking.txns[0].posted_date.year == 2026
+    assert checking.txns[0].posted_date.year == 2019
 
 
 def test_navy_federal_card_signs_payment_inflow_purchase_outflow() -> None:
     st = _parse(NFCU_CARD)
     (block,) = st.blocks
     by_desc = {t.description.split()[0]: t.amount for t in block.txns}
-    assert by_desc["PAYMENT"] == Decimal("60.00")
+    assert by_desc["EXAMPLE"] == Decimal("80.00")
     assert sorted(t.amount for t in block.txns if t.amount < 0) == [
-        Decimal("-90.00"),
-        Decimal("-5.00"),
+        Decimal("-100.00"),
+        Decimal("-25.00"),
     ]
-    assert block.opening_balance == Decimal("-100.00")
-    assert block.closing_balance == Decimal("-135.00")
+    assert block.opening_balance == Decimal("-200.00")
+    assert block.closing_balance == Decimal("-245.00")
     assert block.reconciliation.status == "reconciled"
     assert block.account_last4 == "0000"
 
 
 def test_removing_a_row_turns_reconciled_into_needs_review() -> None:
     broken = NFCU_CARD.replace(
-        "        10/03/26 10/05/26 E88QJ381543A8L Example Cafe NC       $5.00\n", ""
+        "        04/25/19 04/26/19 EXAMPLEREF0002 Example Shop Two EX       $25.00\n", ""
     )
     assert _parse(broken).status == "needs_review"
 
@@ -191,7 +191,7 @@ def test_harness_reports_counts_and_no_statement_content(tmp_path: Path) -> None
     assert "current-debit" in out
     assert "(no profile)" in out
     assert "TOTAL" in out
-    for secret in ("Example Utility", "EXAMPLE PAYROLL", "Pat Example", "Example Shop", "50.00"):
+    for secret in ("Example Deposit One", "Pat Example", "Example Shop", "800.00"):
         assert secret not in out
     rows = harness.run(tmp_path)
     assert rows["current-debit"]["duplicate"] == 1

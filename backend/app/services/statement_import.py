@@ -20,12 +20,12 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db_context import scoped_session
-from app.domain.statement_parse import ParsedBlock, ParsedStatement
+from app.domain.statement_parse import ParsedBlock, ParsedStatement, mask_long_digit_runs
 from app.models import Account, Document, ImportRun, Transaction
 
 MASK_LEN = 4
@@ -70,7 +70,11 @@ def external_account_key(statement: ParsedStatement, block: ParsedBlock) -> str:
 
 
 async def _document(
-    s: AsyncSession, household_id: uuid.UUID, meta: DocumentMeta, profile_id: str
+    s: AsyncSession,
+    household_id: uuid.UUID,
+    meta: DocumentMeta,
+    profile_id: str,
+    person_id: uuid.UUID | None,
 ) -> Document:
     doc = (
         await s.execute(
@@ -84,6 +88,7 @@ async def _document(
     doc = Document(
         id=uuid.uuid4(),
         household_id=household_id,
+        person_id=person_id,
         kind="statement",
         filename=meta.filename,
         sha256=meta.sha256,
@@ -97,34 +102,56 @@ async def _document(
     return doc
 
 
+class AccountNotVisibleError(RuntimeError):
+    """The imported account exists but this session cannot see it (per-person visibility).
+
+    Never create a twin: the unique key blocks it. Import as a household-wide job, or as the
+    account's owner. The message carries no account data.
+    """
+
+
 async def _account(
-    s: AsyncSession, household_id: uuid.UUID, statement: ParsedStatement, block: ParsedBlock
+    s: AsyncSession,
+    household_id: uuid.UUID,
+    statement: ParsedStatement,
+    block: ParsedBlock,
+    person_id: uuid.UUID | None,
 ) -> Account:
     key = external_account_key(statement, block)
-    acct = (
-        await s.execute(
-            select(Account).where(
-                Account.household_id == household_id,
-                Account.source == "import",
-                Account.external_account_id == key,
-            )
-        )
-    ).scalar_one_or_none()
+    where = (
+        Account.household_id == household_id,
+        Account.source == "import",
+        Account.external_account_id == key,
+    )
+    acct = (await s.execute(select(Account).where(*where))).scalar_one_or_none()
     if acct is not None:
         return acct
     last4 = block.account_last4
-    acct = Account(
-        id=uuid.uuid4(),
-        household_id=household_id,
-        source="import",
-        external_account_id=key,
-        name=f"{statement.institution} {last4}" if last4 else statement.institution,
-        mask=last4[-MASK_LEN:] if last4 else None,
-        type="credit" if statement.kind == "card" else "depository",
-        visibility="shared",
+    await s.execute(
+        pg_insert(Account)
+        .values(
+            id=uuid.uuid4(),
+            household_id=household_id,
+            source="import",
+            external_account_id=key,
+            name=f"{statement.institution} {last4}" if last4 else statement.institution,
+            mask=last4[-MASK_LEN:] if last4 else None,
+            type="credit" if statement.kind == "card" else "depository",
+            # A person importing owns the account and it starts private (ADR 0008); the
+            # household-wide job (no person) creates a joint, shared account.
+            owner_person_id=person_id,
+            visibility="private" if person_id else "shared",
+        )
+        .on_conflict_do_nothing(
+            index_elements=["household_id", "external_account_id"],
+            index_where=text("source = 'import'"),
+        )
     )
-    s.add(acct)
-    await s.flush()
+    # Lost a race (or the row is hidden from this session): read the winner. Still nothing means
+    # per-person visibility hides it, and we must not make a twin.
+    acct = (await s.execute(select(Account).where(*where))).scalar_one_or_none()
+    if acct is None:
+        raise AccountNotVisibleError("imported account is not visible to this session")
     return acct
 
 
@@ -143,13 +170,21 @@ async def import_statement(
     path never does (ADR 0008, ``test_household_wide_guard``): it passes its own ``person_id``.
     """
     async with scoped_session(factory, household_id, person_id, household_wide=household_wide) as s:
-        doc = await _document(s, household_id, meta, statement.profile_id)
+        doc = await _document(s, household_id, meta, statement.profile_id, person_id)
         if statement.status == "balances_only":
-            doc.parse_status = "parsed"
+            # Nothing was reconciled and no transactions exist: leave the document `pending`
+            # rather than call it parsed. Storing the balances as snapshots is a follow-up.
             return ImportResult(doc.id, (), balances_only=True)
         results: list[BlockResult] = []
         for block in statement.blocks:
-            results.append(await _import_block(s, household_id, doc, statement, block))
+            results.append(await _import_block(s, household_id, doc, statement, block, person_id))
+        # A flagged run latches the document in the database (trigger), so decide once, after
+        # every block, from fresh state: never write `parsed` over a latch.
+        await s.refresh(doc)
+        if all(r.reconcile_status in ("reconciled", "accepted") for r in results) and (
+            not doc.import_review_latched
+        ):
+            doc.parse_status = "parsed"
         return ImportResult(doc.id, tuple(results))
 
 
@@ -159,8 +194,9 @@ async def _import_block(
     doc: Document,
     statement: ParsedStatement,
     block: ParsedBlock,
+    person_id: uuid.UUID | None,
 ) -> BlockResult:
-    acct = await _account(s, household_id, statement, block)
+    acct = await _account(s, household_id, statement, block, person_id)
     prior = (
         (
             await s.execute(
@@ -210,7 +246,7 @@ async def _import_block(
                 account_id=acct.id,
                 posted_date=t.posted_date,
                 amount=t.amount,
-                description_raw=t.description,
+                description_raw=mask_long_digit_runs(t.description),
                 source="import",
                 import_fingerprint=t.fingerprint,
                 import_run_id=run.id,
@@ -232,8 +268,6 @@ async def _import_block(
     run.status = "succeeded"
     run.finished_at = datetime.now(UTC)
     await s.flush()
-    if run.reconcile_status == "reconciled" and not doc.import_review_latched:
-        doc.parse_status = "parsed"
     return BlockResult(
         run.id, acct.id, run.reconcile_status, len(block.txns), inserted, run.rows_duplicate, True
     )

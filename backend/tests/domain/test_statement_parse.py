@@ -11,6 +11,7 @@ from app.domain.fingerprint import import_fingerprint
 from app.domain.statement_parse import (
     StatementParseError,
     detect_profile,
+    mask_long_digit_runs,
     parse_amount,
     parse_statement,
     profile_from_mapping,
@@ -40,7 +41,7 @@ def _profile(*, kind: str = "asset", sign: str = "as_is", extra: dict | None = N
 def _text(opening: str, closing: str, rows: list[str]) -> str:
     body = "\n".join(rows)
     return (
-        "First Example Bank\nPeriod 01/01/25 - 01/31/25\nAccount ******0000\n"
+        "First Example Bank\nPeriod 01/01/19 - 01/31/19\nAccount ******0000\n"
         f"Opening   {opening}\n{body}\nClosing   {closing}\n"
     )
 
@@ -73,9 +74,9 @@ def test_asset_statement_keeps_printed_sign_and_reconciles() -> None:
         "$100.00",
         "$57.50",
         [
-            "01/05/25 Coffee Shop  -$12.50  $87.50",
-            "01/09/25 Paycheck  $20.00  $107.50",
-            "01/20/25 Rent  -$50.00  $57.50",
+            "01/05/19 Example Cafe  -$12.50  $87.50",
+            "01/09/19  Example Pay  $20.00  $107.50",
+            "01/20/19 Example Rent  -$50.00  $57.50",
         ],
     )
     st = parse_statement(text, _profile())
@@ -88,7 +89,7 @@ def test_asset_statement_keeps_printed_sign_and_reconciles() -> None:
     assert block.account_last4 == "0000"
     assert block.reconciliation.status == "reconciled"
     assert st.status == "reconciled"
-    assert (st.period_start, st.period_end) == (date(2025, 1, 1), date(2025, 1, 31))
+    assert (st.period_start, st.period_end) == (date(2019, 1, 1), date(2019, 1, 31))
 
 
 def test_card_statement_negates_amounts_and_balances_owed() -> None:
@@ -97,8 +98,8 @@ def test_card_statement_negates_amounts_and_balances_owed() -> None:
         "$100.00",
         "$80.00",
         [
-            "01/05/25 Purchase - Store  $30.00  $130.00",
-            "01/09/25 Payment  -$50.00  $80.00",
+            "01/05/19 Purchase - Store  $30.00  $130.00",
+            "01/09/19 Payment  -$50.00  $80.00",
         ],
     )
     st = parse_statement(text, _profile(kind="card", sign="invert"))
@@ -112,7 +113,7 @@ def test_card_statement_negates_amounts_and_balances_owed() -> None:
 
 
 def test_unreconciled_statement_is_flagged_never_accepted() -> None:
-    text = _text("$100.00", "$90.00", ["01/05/25 Coffee  -$5.00  $95.00"])
+    text = _text("$100.00", "$90.00", ["01/05/19 Coffee  -$5.00  $95.00"])
     st = parse_statement(text, _profile())
     rec = st.blocks[0].reconciliation
     assert rec.status == "needs_review"
@@ -141,7 +142,7 @@ def test_identical_same_day_rows_get_distinct_ordinals_and_fingerprints() -> Non
     text = _text(
         "$100.00",
         "$90.00",
-        ["01/05/25 Coffee  -$5.00  $95.00", "01/05/25 Coffee  -$5.00  $90.00"],
+        ["01/05/19 Coffee  -$5.00  $95.00", "01/05/19 Coffee  -$5.00  $90.00"],
     )
     a, b = parse_statement(text, _profile()).blocks[0].txns
     assert (a.ordinal, b.ordinal) == (1, 2)
@@ -152,12 +153,12 @@ def test_identical_same_day_rows_get_distinct_ordinals_and_fingerprints() -> Non
 
 
 def test_fingerprint_ignores_whitespace_and_case_but_not_amount_or_date() -> None:
-    d = date(2025, 1, 5)
+    d = date(2019, 1, 5)
     base = import_fingerprint(d, Decimal("-5.00"), "Coffee  Shop", 1)
     assert len(base) == 64
     assert base == import_fingerprint(d, Decimal("-5.0"), "COFFEE SHOP", 1)
-    assert base != import_fingerprint(d, Decimal("-5.01"), "Coffee Shop", 1)
-    assert base != import_fingerprint(date(2025, 1, 6), Decimal("-5.00"), "Coffee Shop", 1)
+    assert base != import_fingerprint(d, Decimal("-5.01"), "Example Cafe", 1)
+    assert base != import_fingerprint(date(2019, 1, 6), Decimal("-5.00"), "Example Cafe", 1)
     with pytest.raises(ValueError):
         import_fingerprint(d, Decimal("1"), "x", 0)
 
@@ -165,8 +166,8 @@ def test_fingerprint_ignores_whitespace_and_case_but_not_amount_or_date() -> Non
 def test_blocks_reconcile_independently_and_names_are_hashed() -> None:
     extra = {"block_start": r'^\s*"(?P<name>[^"]+)"\s*$'}
     text = (
-        "First Example Bank\nPeriod 01/01/25 - 01/31/25\nAccount ******0000\n"
-        "Opening   $10.00\n01/02/25 Deposit  $5.00  $15.00\nClosing   $15.00\n"
+        "First Example Bank\nPeriod 01/01/19 - 01/31/19\nAccount ******0000\n"
+        "Opening   $10.00\n01/02/19 Deposit  $5.00  $15.00\nClosing   $15.00\n"
         '"Vacation Fund"\nOpening   $1.00\nClosing   $1.00\n'
     )
     st = parse_statement(text, _profile(extra=extra))
@@ -180,7 +181,7 @@ def test_blocks_reconcile_independently_and_names_are_hashed() -> None:
 def test_one_bad_block_makes_the_statement_needs_review() -> None:
     extra = {"block_start": r'^\s*"(?P<name>[^"]+)"\s*$'}
     text = (
-        "First Example Bank\nPeriod 01/01/25 - 01/31/25\nAccount ******0000\n"
+        "First Example Bank\nPeriod 01/01/19 - 01/31/19\nAccount ******0000\n"
         'Opening   $10.00\nClosing   $10.00\n"Pod"\nOpening   $1.00\nClosing   $2.00\n'
     )
     st = parse_statement(text, _profile(extra=extra))
@@ -202,12 +203,12 @@ def test_year_less_dates_take_the_period_year_across_a_december_january_period()
         ],
     }
     text = (
-        "First Example Bank\nPeriod 12/10/24 - 01/09/25\nAccount ******0000\n"
+        "First Example Bank\nPeriod 12/10/18 - 01/09/19\nAccount ******0000\n"
         "Opening   $100.00\n12-20 Debit card  5.00 -\n01-02 Refund  2.00\nClosing   $97.00\n"
     )
     dec, jan = parse_statement(text, _profile(extra=extra)).blocks[0].txns
-    assert dec.posted_date == date(2024, 12, 20)
-    assert jan.posted_date == date(2025, 1, 2)
+    assert dec.posted_date == date(2018, 12, 20)
+    assert jan.posted_date == date(2019, 1, 2)
     assert dec.amount == Decimal("-5.00")  # trailing "-" is a debit
     assert jan.amount == Decimal("2.00")
 
@@ -223,11 +224,11 @@ def test_wrapped_row_joins_description_and_amount_lines() -> None:
             }
         ]
     }
-    text = _text("$10.00", "$7.00", ["01/05/25 Long Merchant Name", "  Branch  -$3.00"])
+    text = _text("$10.00", "$7.00", ["01/05/19 Long Merchant Name", "  Branch  -$3.00"])
     (txn,) = parse_statement(text, _profile(extra=extra)).blocks[0].txns
     assert txn.amount == Decimal("-3.00")
     assert txn.description == "Long Merchant Name Branch"
-    assert txn.posted_date == date(2025, 1, 5)
+    assert txn.posted_date == date(2019, 1, 5)
 
 
 def test_summary_profile_is_balances_only_never_reconciled() -> None:
@@ -236,7 +237,7 @@ def test_summary_profile_is_balances_only_never_reconciled() -> None:
         "balances": r"Start\s+(?P<open>\$[\d.]+)\s+End\s+(?P<close>\$[\d.]+)",
     }
     text = (
-        "First Example Bank\nPeriod 01/01/25 - 01/31/25\nAccount ******0000\n"
+        "First Example Bank\nPeriod 01/01/19 - 01/31/19\nAccount ******0000\n"
         "Start $1.00 End $9.00\n"
     )
     st = parse_statement(text, _profile(kind="summary", extra=extra))
@@ -285,3 +286,48 @@ def _raw() -> dict:  # type: ignore[type-arg]
 def test_spaced_label_macro_tolerates_kerning_gaps() -> None:
     p = profile_from_mapping({**_raw(), "fingerprint": ["~Statement Closing~"]})
     assert detect_profile("St a t e m e n t Clos ing", [p]) is p
+
+
+@pytest.mark.parametrize(
+    "bad", ["1.234,50", "12.345", "1,2345.00", "-5.00-", "(5.00)-", "12", "1.5"]
+)
+def test_parse_amount_rejects_malformed_money(bad: str) -> None:
+    with pytest.raises(StatementParseError):
+        parse_amount(bad)
+
+
+def test_account_regex_that_does_not_match_raises() -> None:
+    text = "First Example Bank\nPeriod 01/01/19 - 01/31/19\nOpening   $1.00\nClosing   $1.00\n"
+    with pytest.raises(StatementParseError, match="account_not_found"):
+        parse_statement(text, _profile())
+
+
+def test_row_dated_outside_the_period_needs_review_even_if_balances_match() -> None:
+    text = _text("$10.00", "$7.00", ["06/05/19 Example Cafe  -$3.00  $7.00"])
+    st = parse_statement(text, _profile())
+    assert st.blocks[0].reconciliation.reason == "date_out_of_period"
+    assert st.status == "needs_review"
+    near = _text("$10.00", "$7.00", ["12/20/18 Example Cafe  -$3.00  $7.00"])
+    assert parse_statement(near, _profile()).status == "reconciled"  # within one month before
+
+
+def test_block_with_zero_balances_is_kept() -> None:
+    extra = {"block_start": r'^\s*"(?P<name>[^"]+)"\s*$'}
+    text = (
+        "First Example Bank\nPeriod 01/01/19 - 01/31/19\nAccount ******0000\n"
+        'Opening   $0.00\nClosing   $0.00\n"Pod"\nOpening   $0.00\nClosing   $0.00\n'
+    )
+    st = parse_statement(text, _profile(extra=extra))
+    assert len(st.blocks) == 2
+    assert st.status == "reconciled"
+
+
+def test_mask_long_digit_runs_hides_references_but_not_short_numbers() -> None:
+    assert mask_long_digit_runs("REF 123456789012 STORE #0042") == "REF ############ STORE #0042"
+
+
+def test_very_long_lines_are_skipped() -> None:
+    long = "01/05/19 " + "x" * 1500 + "  -$3.00  $7.00"
+    st = parse_statement(_text("$10.00", "$7.00", [long]), _profile())
+    assert st.blocks[0].txns == ()
+    assert st.status == "needs_review"

@@ -19,8 +19,8 @@ import hashlib
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime
-from decimal import Decimal, InvalidOperation
+from datetime import date, datetime, timedelta
+from decimal import Decimal
 from typing import Any, Literal
 
 from app.domain.fingerprint import import_fingerprint, normalize_description
@@ -29,7 +29,6 @@ from app.domain.money import CENT, ZERO
 Sign = Literal["as_is", "invert", "outflow", "inflow"]
 ReconcileStatus = Literal["reconciled", "needs_review", "balances_only"]
 _SIGNS: tuple[str, ...] = ("as_is", "invert", "outflow", "inflow")
-_AMOUNT_CLEAN = re.compile(r"[\s$,+]")
 
 
 class StatementParseError(ValueError):
@@ -193,22 +192,34 @@ class ParsedStatement:
 
 
 # ----------------------------------------------------------------------------- primitives
+_MONEY = re.compile(r"(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}")
+_LONG_DIGITS = re.compile(r"\d{8,}")
+MAX_LINE = 1000
+
+
+def mask_long_digit_runs(text: str) -> str:
+    """Replace runs of 8+ digits (reference, card or account numbers) with ``#`` (hard rule 3)."""
+    return _LONG_DIGITS.sub(lambda m: "#" * len(m.group(0)), text)
+
+
 def parse_amount(text: str) -> Decimal:
-    """Parse a printed amount: ``$1,234.50``, ``-$4.26``, ``(12.00)``, ``5.98-``. Never a float."""
-    s = _AMOUNT_CLEAN.sub("", text)
+    """Parse a printed amount: ``$1,234.50``, ``-$4.26``, ``(12.00)``, ``5.98-``. Never a float.
+
+    Strict: thousands groups of exactly three digits, exactly two decimals, at most one sign.
+    Stray spaces (PDF kerning) are ignored; anything else raises ``StatementParseError``.
+    """
+    s = re.sub(r"[\s$]", "", text)
+    signs = 0
     negative = False
     if s.startswith("(") and s.endswith(")"):
-        negative, s = True, s[1:-1]
-    if s.startswith("-"):
-        negative, s = not negative, s[1:]
+        negative, s, signs = True, s[1:-1], signs + 1
+    if s.startswith(("-", "+")):
+        negative, s, signs = s[0] == "-", s[1:], signs + 1
     if s.endswith("-"):
-        negative, s = not negative, s[:-1]
-    if not re.fullmatch(r"\d+(\.\d+)?", s):
+        negative, s, signs = True, s[:-1], signs + 1
+    if signs > 1 or not _MONEY.fullmatch(s):
         raise StatementParseError("unreadable amount")
-    try:
-        value = Decimal(s)
-    except InvalidOperation as exc:  # pragma: no cover - fullmatch guards this
-        raise StatementParseError("unreadable amount") from exc
+    value = Decimal(s.replace(",", ""))
     return -value if negative else value
 
 
@@ -228,8 +239,8 @@ def _parse_date(text: str, fmt: str, period_end: date) -> date:
         if has_year:
             return datetime.strptime(text, fmt).date()
         d = datetime.strptime(f"{text} {period_end.year}", f"{fmt} %Y").date()
-    except ValueError as exc:
-        raise StatementParseError("unreadable date") from exc
+    except ValueError:
+        raise StatementParseError("unreadable date") from None
     # A year-less row dated after the period end belongs to the previous year (Dec/Jan statement).
     return d.replace(year=d.year - 1) if d > period_end and d.month > period_end.month else d
 
@@ -300,11 +311,14 @@ def parse_statement(text: str, profile: Profile) -> ParsedStatement:
             if "start" in pm.groupdict()
             else None
         )
-    except ValueError as exc:
-        raise StatementParseError("unreadable period") from exc
+    except ValueError:
+        raise StatementParseError("unreadable period") from None
 
     stmt_last4: str | None = None
-    if profile.account and (am := profile.account.search(text)):
+    if profile.account:
+        am = profile.account.search(text)
+        if am is None:
+            raise StatementParseError("account_not_found")
         stmt_last4 = am.group("last4")
 
     if profile.kind == "summary":
@@ -319,6 +333,8 @@ def parse_statement(text: str, profile: Profile) -> ParsedStatement:
     active: RowGroup | None = next((g for g in profile.groups if g.enter is None), None)
 
     for line in text.splitlines():
+        if len(line) > MAX_LINE:  # not a ledger line; also bounds regex work per line
+            continue
         if profile.block_start and (bm := profile.block_start.search(line)):
             name = bm.groupdict().get("name") or bm.group(0)
             last4 = bm.groupdict().get("last4") or stmt_last4
@@ -373,13 +389,24 @@ def parse_statement(text: str, profile: Profile) -> ParsedStatement:
     parsed: list[ParsedBlock] = []
     for key in order:
         b = blocks[key]
-        if key == "main" and len(order) > 1 and not (b.rows or b.opening or b.closing):
+        if (
+            key == "main"
+            and len(order) > 1
+            and b.rows == []
+            and b.opening is None
+            and b.closing is None
+        ):
             continue
-        parsed.append(_finish_block(b, profile))
+        parsed.append(_finish_block(b, profile, start, end))
     return ParsedStatement(profile.id, profile.institution, profile.kind, start, end, tuple(parsed))
 
 
-def _finish_block(b: _Block, profile: Profile) -> ParsedBlock:
+def _months_back(d: date, months: int) -> date:
+    y, m = divmod(d.year * 12 + d.month - 1 - months, 12)
+    return date(y, m + 1, min(d.day, 28))
+
+
+def _finish_block(b: _Block, profile: Profile, start: date | None, end: date) -> ParsedBlock:
     seen: dict[tuple[date, Decimal, str], int] = {}
     txns: list[ParsedTxn] = []
     for posted, desc, amount in b.rows:
@@ -392,6 +419,12 @@ def _finish_block(b: _Block, profile: Profile) -> ParsedBlock:
         )
     opening, closing = _hbal(b.opening, profile), _hbal(b.closing, profile)
     rec = reconcile(opening, closing, [t.amount for t in txns])
+    # A row dated well outside the statement period means a misread date or the wrong document.
+    # A card statement has no printed start, so allow its whole cycle plus posting lag.
+    lower = _months_back(start, 1) if start else _months_back(end, 2)
+    upper = end + timedelta(days=7)
+    if rec.status == "reconciled" and any(not lower <= t.posted_date <= upper for t in txns):
+        rec = Reconciliation("needs_review", "date_out_of_period", rec.diff)
     return ParsedBlock(b.key, b.last4, opening, closing, tuple(txns), rec)
 
 

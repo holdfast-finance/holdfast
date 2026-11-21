@@ -6,15 +6,20 @@ import uuid
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import Engine, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db_context import scoped_session
 from app.domain.statement_parse import ParsedStatement, detect_profile, parse_statement
 from app.importers.profile_loader import load_profiles
 from app.models import Account, Document, ImportRun, Transaction
-from app.services.statement_import import DocumentMeta, import_statement
-from tests.importers.test_statement_profiles import DEBIT, NFCU_CARD
+from app.services.statement_import import (
+    AccountNotVisibleError,
+    DocumentMeta,
+    import_statement,
+)
+from tests.importers.test_statement_profiles import DEBIT, FIXTURES, NFCU_CARD
+from tests.models.conftest import set_ctx, table
 
 pytestmark = pytest.mark.services
 
@@ -57,7 +62,7 @@ async def test_import_creates_accounts_runs_and_signed_transactions(
             .scalars()
             .all()
         )
-        assert amounts == [Decimal("-90.00"), Decimal("-5.00"), Decimal("60.00")]
+        assert amounts == [Decimal("-100.00"), Decimal("-25.00"), Decimal("80.00")]
         run = (await s.execute(select(ImportRun))).scalar_one()
         assert run.balance_diff == Decimal("0.00")
         assert run.reconcile_status == "reconciled"
@@ -96,7 +101,7 @@ async def test_same_rows_in_a_different_file_are_deduplicated_by_fingerprint(
 async def test_unreconciled_statement_is_flagged_and_latches_the_document(
     factory: async_sessionmaker[AsyncSession], household: uuid.UUID
 ) -> None:
-    broken = NFCU_CARD.replace("$135.00", "$140.00")
+    broken = NFCU_CARD.replace("$245.00", "$250.00")
     result = await import_statement(
         factory, household, _parse(broken), _meta(5), household_wide=True
     )
@@ -109,12 +114,101 @@ async def test_unreconciled_statement_is_flagged_and_latches_the_document(
 
 
 async def test_two_same_day_identical_rows_both_persist() -> None:
+    line = next(ln for ln in DEBIT.splitlines(keepends=True) if "Example Advance" in ln)
     text = DEBIT.replace(
-        "        10/31/25 Paycheck Advance                                  $50.00      $50.00\n",
-        "        10/31/25 Paycheck Advance                                  $25.00      $25.00\n"
-        "        10/31/25 Paycheck Advance                                  $25.00      $50.00\n",
+        line,
+        line.replace("$40.00      $40.00", "$20.00      $20.00")
+        + line.replace("$40.00      $40.00", "$20.00      $40.00"),
     )
     block = _parse(text).blocks[0]
-    twins = [t for t in block.txns if t.description == "Paycheck Advance"]
+    twins = [t for t in block.txns if t.description == "Example Advance"]
     assert [t.ordinal for t in twins] == [1, 2]
     assert twins[0].fingerprint != twins[1].fingerprint
+
+
+POD_OK_FIRST = DEBIT  # main block reconciles; the pod block we break below
+BAD_POD = DEBIT.replace(
+    "Ending Balance                                               $1.00",
+    "Ending Balance                                               $9.00",
+)
+BAD_MAIN = DEBIT.replace("$40.00\n        Savings Pod", "$99.00\n        Savings Pod")
+
+
+async def _doc_state(factory, hid):  # type: ignore[no-untyped-def]
+    async with scoped_session(factory, hid, None, household_wide=True) as s:
+        d = (await s.execute(select(Document))).scalar_one()
+        return d.parse_status, d.import_review_latched
+
+
+async def test_flagged_later_block_after_reconciled_block_flags_the_document(
+    factory: async_sessionmaker[AsyncSession], household: uuid.UUID
+) -> None:
+    result = await import_statement(
+        factory, household, _parse(BAD_POD), _meta(6), household_wide=True
+    )
+    assert [b.reconcile_status for b in result.blocks] == ["reconciled", "needs_review"]
+    assert await _doc_state(factory, household) == ("needs_review", True)
+
+
+async def test_reconciled_later_block_after_flagged_block_still_imports_and_stays_flagged(
+    factory: async_sessionmaker[AsyncSession], household: uuid.UUID
+) -> None:
+    result = await import_statement(
+        factory, household, _parse(BAD_MAIN), _meta(7), household_wide=True
+    )
+    assert [b.reconcile_status for b in result.blocks] == ["needs_review", "reconciled"]
+    assert await _doc_state(factory, household) == ("needs_review", True)
+
+
+async def test_balances_only_document_is_not_marked_parsed(
+    factory: async_sessionmaker[AsyncSession], household: uuid.UUID
+) -> None:
+    text = (FIXTURES / "current" / "account_summary.sanitized.txt").read_text()
+    result = await import_statement(factory, household, _parse(text), _meta(8), household_wide=True)
+    assert result.balances_only
+    assert await _doc_state(factory, household) == ("pending", False)
+
+
+async def test_concurrent_imports_of_one_account_create_a_single_account(
+    factory: async_sessionmaker[AsyncSession], household: uuid.UUID
+) -> None:
+    import asyncio
+
+    st = _parse(NFCU_CARD)
+    await asyncio.gather(
+        *(
+            import_statement(factory, household, st, _meta(20 + i), household_wide=True)
+            for i in range(4)
+        ),
+        return_exceptions=True,
+    )
+    assert await _count(factory, household, Account) == 1
+
+
+async def test_person_import_owns_a_private_account_and_a_stranger_makes_no_twin(
+    factory: async_sessionmaker[AsyncSession], household: uuid.UUID, app_engine: Engine
+) -> None:
+    with app_engine.begin() as c:
+        set_ctx(c, household, wide=True)
+        alex = c.execute(
+            table("person")
+            .insert()
+            .values(household_id=household, display_name="Alex Example", filing_role="primary")
+            .returning(table("person").c.id)
+        ).scalar_one()
+        sam = c.execute(
+            table("person")
+            .insert()
+            .values(household_id=household, display_name="Sam Example", filing_role="spouse")
+            .returning(table("person").c.id)
+        ).scalar_one()
+    st = _parse(NFCU_CARD)
+    await import_statement(factory, household, st, _meta(30), person_id=alex)
+    async with scoped_session(factory, household, None, household_wide=True) as s:
+        acct = (await s.execute(select(Account))).scalar_one()
+        assert (acct.owner_person_id, acct.visibility) == (alex, "private")
+        assert (await s.execute(select(Document.person_id))).scalar_one() == alex
+    # Sam cannot see Alex's private account: the import is refused, never a second account.
+    with pytest.raises(AccountNotVisibleError):
+        await import_statement(factory, household, st, _meta(31), person_id=sam)
+    assert await _count(factory, household, Account) == 1

@@ -11,8 +11,8 @@ period: 'Statement Period\s+(?P<start>\d\d/\d\d/\d\d) - (?P<end>\d\d/\d\d/\d\d)'
 period_date_format: '%m/%d/%y'
 date_format: '%m-%d'
 block_start: '^\s*(?P<name>[A-Z][A-Za-z ]+?) - \d{6}(?P<last4>\d{4})\b'
-opening: '^\s*\d\d-\d\d\s+~Beginning Balance~\s*(?P<v>-?[\d,]+\.\d+\s*-?)\s*$'
-closing: '^\s*\d\d-\d\d\s+~Ending Balance~\s*(?P<v>-?[\d,]+\.\d+\s*-?)\s*$'
+opening: '^\s*\d\d-\d\d\s+~Beginning Balance~\s*(?P<v>-?[\d,]+\.\d\d\s*-?)\s*$'
+closing: '^\s*\d\d-\d\d\s+~Ending Balance~\s*(?P<v>-?[\d,]+\.\d\d\s*-?)\s*$'
 groups:
   - sign: as_is
     enter: '~Date Transaction Detail~'
