@@ -166,7 +166,8 @@ BEGIN
            r.other_account_id, r.rejected_by_person_id, r.created_at
       FROM public.transfer_rejection r
      WHERE (r.transaction_id = src OR r.other_id = src)
-       AND NOT (r.transaction_id IN (src, dst) AND r.other_id IN (src, dst))
+       AND NOT (r.other_id IS NOT NULL
+                AND r.transaction_id IN (src, dst) AND r.other_id IN (src, dst))
     ON CONFLICT DO NOTHING;
     DELETE FROM public.transfer_rejection r WHERE r.transaction_id = src OR r.other_id = src;
 

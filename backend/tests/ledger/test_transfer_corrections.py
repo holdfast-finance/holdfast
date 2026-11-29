@@ -368,6 +368,27 @@ async def test_supersede_moves_a_rejection_and_a_rerun_does_not_re_pair_the_winn
     assert not report.paired and not report.linked
 
 
+async def test_leg_rejection_follows_supersede_and_unsupersede(
+    factory: Factory, household: uuid.UUID
+) -> None:
+    _, _, old, partner, new = await _superseding_setup(factory, household)
+    await _person_writer(factory, household, None, LedgerWriter.mark_transfer_pair, old, partner)
+    await _person_writer(factory, household, None, LedgerWriter.unmark_transfer, old, never=True)
+
+    async with scoped_session(factory, household, None, household_wide=True) as s:
+        await LedgerWriter(s, household, user_id=USER).supersede_transaction(old, new)
+    (rej,) = await _all(factory, household, TransferRejection)
+    assert (rej.kind, rej.transaction_id, rej.other_id) == ("leg", new, None)
+    report = await _run(factory, household)
+    assert not report.paired and not report.linked
+    assert (await row(factory, household, new)).is_transfer is False
+
+    async with scoped_session(factory, household, None, household_wide=True) as s:
+        await LedgerWriter(s, household, user_id=USER).unsupersede_transaction(old)
+    (rej,) = await _all(factory, household, TransferRejection)
+    assert (rej.kind, rej.transaction_id, rej.other_id) == ("leg", old, None)
+
+
 async def test_supersede_then_unsupersede_puts_rejections_and_links_back(
     factory: Factory, household: uuid.UUID
 ) -> None:
