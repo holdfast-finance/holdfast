@@ -40,8 +40,8 @@ class MaskedRedisSettings(RedisSettings):
 
 
 # Each running job holds three pooled connections at most: the household lock, the handler's
-# session and one side session from JobContext.factory (handlers open one at a time). 5 jobs x 3
-# = 15 = SQLAlchemy's default pool (5 + 10 overflow), so a full worker never waits on the pool.
+# session and one step session at a time, including person-scoped refresh sessions. At MAX_JOBS
+# = 5, the jobs use at most 15 connections (pool size 5 plus 10 overflow).
 MAX_JOBS = 5
 CONNECTIONS_PER_JOB = 3
 

@@ -16,7 +16,8 @@ SCANNED = ("api", "services", "domain", "security")
 # Paths relative to app/. Add a worker/job module here only with a comment saying why it needs
 # the household-wide view. app/db_context.py (where the flag is defined) sits outside SCANNED.
 # security/rotation.py: the rotate-keys job re-seals every person's bank connections (ADR 0015).
-ALLOWED: frozenset[str] = frozenset({"security/rotation.py"})
+# jobs/handlers/ledger_refresh.py: steps 0 and 1 reconcile links and pair across the household.
+ALLOWED: frozenset[str] = frozenset({"security/rotation.py", "jobs/handlers/ledger_refresh.py"})
 WIDE = re.compile(
     r"household_wide\s*=\s*True|set_config\(\s*'app\.household_wide'"
     r"|info\[\s*[\"']household_wide[\"']\s*\]\s*=\s*True"

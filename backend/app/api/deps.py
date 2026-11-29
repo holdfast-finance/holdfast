@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from typing import Annotated
 
+from arq.connections import ArqRedis
 from fastapi import Depends, Request, Response
 
+from app.jobs.queue import arq_pool
 from app.security.client_ip import client_ip
 from app.services import sessions
 from app.services.context import RequestContext
@@ -33,6 +35,11 @@ async def get_principal(request: Request) -> Principal:
     return principal
 
 
+def get_arq_pool(request: Request) -> ArqRedis:
+    return arq_pool(request.app.state.redis)
+
+
+ArqPool = Annotated[ArqRedis, Depends(get_arq_pool)]
 Ctx = Annotated[RequestContext, Depends(get_context)]
 CurrentPrincipal = Annotated[Principal, Depends(get_principal)]
 

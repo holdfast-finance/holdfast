@@ -197,10 +197,9 @@ ARQ_TIMEOUT_MARGIN = timedelta(seconds=60)
 class HouseholdSessions:
     """Opens side sessions in one household only: ``async with ctx.factory() as s: ...``.
 
-    Each session is household-wide in ``household_id`` (like ``JobContext.session``), commits on
-    a clean exit and rolls back on error. There is no way to pass another household, so a
-    handler can't open a session outside its run's household by mistake. (Handlers are trusted
-    server code: this guards against slips, not against code that digs out the engine.)
+    The default is household-wide (like ``JobContext.session``). Use ``for_person`` for a
+    person's view. Both commit on a clean exit and roll back on error. The household is fixed
+    to the run's household.
     """
 
     _factory: async_sessionmaker[AsyncSession]
@@ -208,6 +207,10 @@ class HouseholdSessions:
 
     def __call__(self) -> AbstractAsyncContextManager[AsyncSession]:
         return scoped_session(self._factory, self.household_id, None, household_wide=True)
+
+    def for_person(self, person_id: uuid.UUID) -> AbstractAsyncContextManager[AsyncSession]:
+        """Open a side session in the same household with the person's RLS visibility."""
+        return scoped_session(self._factory, self.household_id, person_id)
 
 
 @dataclass(frozen=True)
