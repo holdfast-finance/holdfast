@@ -99,6 +99,9 @@ class TransferLeg:
     account_id: uuid.UUID
     amount: Decimal
     currency: str
+    # The account's owner; ``None`` is the joint household. Two legs of one pair share it
+    # (ADR 0027): a move between owners is a link, not a pair.
+    owner_person_id: uuid.UUID | None = None
 
 
 def validate_transfer_pair(a: TransferLeg, b: TransferLeg) -> None:
@@ -111,6 +114,8 @@ def validate_transfer_pair(a: TransferLeg, b: TransferLeg) -> None:
         raise TransferPairError("transfer legs must belong to one household")
     if a.account_id == b.account_id:
         raise TransferPairError("transfer legs must be on different accounts")
+    if a.owner_person_id != b.owner_person_id:
+        raise TransferPairError("transfer legs must be on accounts with one owner")
     if a.currency != b.currency:
         raise TransferPairError("transfer legs must share a currency")
     if not ((a.amount < ZERO < b.amount) or (b.amount < ZERO < a.amount)):

@@ -37,7 +37,7 @@ from datetime import date
 from decimal import Decimal
 from typing import TypeVar
 
-from sqlalchemy import Uuid, any_, bindparam, delete, select, update
+from sqlalchemy import Uuid, and_, any_, bindparam, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError
@@ -59,7 +59,15 @@ from app.domain.ledger_rules import (
     validate_splits,
     validate_transfer_pair,
 )
-from app.models import Account, BankConnection, Category, Transaction, TransactionSplit
+from app.models import (
+    Account,
+    BankConnection,
+    Category,
+    Transaction,
+    TransactionSplit,
+    TransferLink,
+    TransferRejection,
+)
 from app.models._common import TRANSACTION_SOURCES
 from app.security.client_ip import IPAddress
 from app.services import audit
@@ -420,7 +428,8 @@ class LedgerWriter:
     # ---------------------------------------------------------------- transfers
 
     async def mark_transfer_pair(self, a_id: uuid.UUID, b_id: uuid.UUID) -> uuid.UUID:
-        """Link two transactions as the two legs of one transfer. Returns the group id."""
+        """Link two transactions as the two legs of one transfer. Returns the group id.
+        A matching rejection is lifted: a person's pair outranks an earlier "not a transfer"."""
         user = self._require_user()
         return await self._pair(a_id, b_id, "ledger.transfer_paired", user, {})
 
@@ -428,14 +437,15 @@ class LedgerWriter:
         self, a_id: uuid.UUID, b_id: uuid.UUID, *, job_run_id: uuid.UUID | None = None
     ) -> uuid.UUID:
         """Automated pairing (the transfer matcher). Same checks as ``mark_transfer_pair`` plus a
-        re-check after the lock: neither leg may be pending, and neither may be a one-legged
-        transfer a person marked since the matcher loaded it.
+        re-check after the lock: neither leg may be pending, neither may be a one-legged
+        transfer a person marked since the matcher loaded it, and no rejection may cover the
+        edge or either leg.
 
-        Needs an acting ``user_id`` or a household-wide (system job) session, so a request handler
-        cannot call it as "the system". Audited as ``ledger.transfer_auto_paired``.
+        Needs an acting ``user_id``, or a household-wide (system job) session with a
+        ``job_run_id``, so a request handler cannot call it as "the system".
+        Audited as ``ledger.transfer_auto_paired``.
         """
-        if self._user_id is None and not await is_household_wide(self._s):
-            raise LedgerRuleError("automatic pairing needs an acting user or a system job session")
+        await self._require_provenance(job_run_id)
         detail: dict[str, object] = {
             "actor": "transfer_matcher",
             "job_run_id": None if job_run_id is None else str(job_run_id),
@@ -456,6 +466,7 @@ class LedgerWriter:
     ) -> uuid.UUID:
         if a_id == b_id:
             raise TransferPairError("a transfer pairs two different transactions")
+        accounts = await self._lock_leg_accounts([a_id, b_id], require_all=True)
         rows = await self._lock_group([a_id, b_id])
         a, b = rows[a_id], rows[b_id]
         for leg in (a, b):
@@ -464,18 +475,115 @@ class LedgerWriter:
                 raise TransferPairError("transaction is already in a transfer pair")
             if auto and (leg.is_pending or leg.is_transfer):
                 raise TransferPairError("transaction changed since it was matched")
-        await self._check_pair(a, b)
+        # Its own statement, after the locks: READ COMMITTED takes a fresh snapshot per statement,
+        # so a rejection that committed while this waited for the lock is seen.
+        out, inn = (a, b) if a.amount < 0 else (b, a)
+        if auto and await self._rejected(out.id, inn.id):
+            raise TransferPairError("transfer was rejected")
+        await self._check_pair(a, b, accounts=accounts)
         group = uuid.uuid4()
         for leg in (a, b):
             leg.is_transfer = True
             leg.transfer_group_id = group
         await self._flush()
+        if not auto:
+            await self._lift_rejections(out.id, inn.id)
         detail: dict[str, object] = {"group_id": str(group), "other": str(b_id), **extra}
         self._audit(action, a_id, detail, user)
         return group
 
+    async def mark_transfer_link(self, out_id: uuid.UUID, in_id: uuid.UUID) -> uuid.UUID:
+        """A person marks a move between two accounts that may have different owners. Marks the
+        legs this session can write and inserts a ``person`` link. Returns the link id."""
+        user = self._require_user()
+        return await self._link(out_id, in_id, "ledger.transfer_linked", user, {}, "person", None)
+
+    async def apply_transfer_link(
+        self, out_id: uuid.UUID, in_id: uuid.UUID, *, job_run_id: uuid.UUID | None = None
+    ) -> uuid.UUID:
+        """Automated link (matcher step 1): marks both legs and inserts a ``job`` link. Same
+        provenance and re-checks as ``apply_transfer_pair``."""
+        await self._require_provenance(job_run_id)
+        detail: dict[str, object] = {
+            "actor": "transfer_matcher",
+            "job_run_id": None if job_run_id is None else str(job_run_id),
+        }
+        return await self._link(
+            out_id, in_id, "ledger.transfer_auto_linked", self._user_id, detail, "job", job_run_id
+        )
+
+    async def _link(
+        self,
+        out_id: uuid.UUID,
+        in_id: uuid.UUID,
+        action: str,
+        user: uuid.UUID | None,
+        extra: dict[str, object],
+        origin: str,
+        job_run_id: uuid.UUID | None,
+    ) -> uuid.UUID:
+        auto = origin == "job"
+        if out_id == in_id:
+            raise TransferPairError("a transfer links two different transactions")
+        accounts = await self._lock_leg_accounts([out_id, in_id], require_all=auto)
+        legs = {
+            t.id: t
+            for t in (
+                await self._db(
+                    self._s.execute(select(Transaction).where(Transaction.id.in_((out_id, in_id)))),
+                    TransactionNotFoundError,
+                )
+            )
+            .scalars()
+            .all()
+        }
+        if len(legs) != 2:
+            raise TransactionNotFoundError("transaction not found")
+        writable = [i for i in sorted(legs) if legs[i].account_id in accounts]
+        locked = await self._lock_group(writable)
+        for leg_id in writable:
+            legs[leg_id] = locked[leg_id]
+        out, inn = legs[out_id], legs[in_id]
+        for leg in (out, inn):
+            self._require_live(leg)
+            if leg.transfer_group_id is not None:
+                raise TransferPairError("transaction is already in a transfer pair")
+            if auto and (leg.is_pending or leg.is_transfer):
+                raise TransferPairError("transaction changed since it was matched")
+        if auto and await self._rejected(out_id, in_id):
+            raise TransferPairError("transfer was rejected")
+        if await self._has_link(out_id, in_id):
+            raise TransferPairError("transaction is already in a transfer link")
+        if out.amount >= 0:
+            raise TransferPairError("a link goes from an outflow to an inflow")
+        await self._check_pair(out, inn, owners=False)
+        for leg in (out, inn):
+            if leg.id in writable:
+                leg.is_transfer = True
+        await self._flush()
+        link_id = uuid.uuid4()
+        self._s.add(
+            TransferLink(
+                id=link_id,
+                household_id=self._household_id,
+                outflow_id=out_id,
+                outflow_account_id=out.account_id,
+                inflow_id=in_id,
+                inflow_account_id=inn.account_id,
+                origin=origin,
+                job_run_id=job_run_id,
+            )
+        )
+        await self._flush()
+        if not auto:
+            await self._lift_rejections(out_id, in_id)
+        self._audit(action, out_id, {"link_id": str(link_id), "other": str(in_id), **extra}, user)
+        return link_id
+
     async def mark_transfer_single(self, transaction_id: uuid.UUID) -> None:
-        """Mark a one-legged transfer (the other side is an unlinked account)."""
+        """Mark a one-legged transfer (the other side is an unlinked account). Lifts the leg's
+        "never a transfer" rejection, and turns a ``job`` link on the leg into a ``person`` one so
+        the job never undoes a person's mark."""
         user = self._require_user()
         txn = (await self._lock_group([transaction_id]))[transaction_id]
         self._require_live(txn)
@@ -483,24 +591,136 @@ class LedgerWriter:
             raise TransferPairError("transaction is already in a transfer pair")
         txn.is_transfer = True
         await self._flush()
+        await self._db(
+            self._s.execute(
+                delete(TransferRejection).where(
+                    TransferRejection.kind == "leg", TransferRejection.transaction_id == txn.id
+                )
+            ),
+            TransactionNotFoundError,
+        )
+        await self._db(
+            self._s.execute(
+                update(TransferLink)
+                .where(
+                    or_(TransferLink.outflow_id == txn.id, TransferLink.inflow_id == txn.id),
+                    TransferLink.origin == "job",
+                )
+                .values(origin="person")
+            ),
+            TransactionNotFoundError,
+        )
         self._audit("ledger.transfer_marked", transaction_id, {}, user)
 
-    async def unmark_transfer(self, transaction_id: uuid.UUID) -> None:
-        """Clear the transfer flag. A paired transfer is dissolved on both legs together, and
-        only if this session can write both."""
+    async def unmark_transfer(self, transaction_id: uuid.UUID, *, never: bool = False) -> None:
+        """Clear the transfer flag (PHASE-4 4.4).
+
+        A paired transfer is dissolved on both legs together, only if this session can write
+        both, and a ``pair`` rejection keeps the matcher from pairing it again. A leg with a
+        visible link writes a ``pair`` rejection for the link's edge and unmarks every leg of
+        the link this session can write; the link itself is left for the job (step 0). A leg
+        with no visible link writes nothing. ``never`` writes a ``leg`` rejection instead.
+        """
         user = self._require_user()
-        rows = await self._lock_group([transaction_id])
+        link = await self._link_of(transaction_id)
+        wanted = [transaction_id]
+        if link is not None:
+            wanted += [i for i in (link.outflow_id, link.inflow_id) if i and i != transaction_id]
+        try:
+            rows = await self._lock_group(wanted)
+        except TransactionNotFoundError:
+            if len(wanted) == 1:
+                raise
+            rows = await self._lock_group([transaction_id])
         txn = rows[transaction_id]
         legs = [txn]
+        edge: tuple[tuple[uuid.UUID, uuid.UUID], tuple[uuid.UUID, uuid.UUID]] | None = None
         if txn.transfer_group_id is not None:
             legs = [r for r in rows.values() if r.transfer_group_id == txn.transfer_group_id]
             if len(legs) != 2:
                 raise TransferPairError("both legs of a transfer must be writable to unmark it")
+            out, inn = (legs[0], legs[1]) if legs[0].amount < 0 else (legs[1], legs[0])
+            edge = ((out.id, out.account_id), (inn.id, inn.account_id))
+        elif link is not None:
+            legs = [r for i, r in rows.items() if i in (link.outflow_id, link.inflow_id)]
+            if link.outflow_id is not None and link.inflow_id is not None:
+                edge = (
+                    (link.outflow_id, link.outflow_account_id),
+                    (link.inflow_id, link.inflow_account_id),
+                )
         for leg in legs:
             leg.is_transfer = False
             leg.transfer_group_id = None
         await self._flush()
+        if never:
+            await self._reject("leg", (txn.id, txn.account_id))
+        elif edge is not None:
+            await self._reject("pair", edge[0], edge[1])
         self._audit("ledger.transfer_unmarked", transaction_id, {"legs": len(legs)}, user)
+
+    async def dissolve_account_pairs(self, account_id: uuid.UUID) -> int:
+        """Dissolve every pair that touches ``account_id`` (A1's owner change, same unit of
+        work). Each pair's legs stay marked and become a ``person`` link, so the move still
+        counts as a transfer. Returns the number of pairs dissolved."""
+        user = self._require_user()
+        ids = (
+            (
+                await self._db(
+                    self._s.execute(
+                        select(Transaction.id).where(
+                            Transaction.account_id == account_id,
+                            Transaction.transfer_group_id.is_not(None),
+                        )
+                    ),
+                    TransactionNotFoundError,
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not ids:
+            return 0
+        rows = await self._lock_group(ids)
+        groups: dict[uuid.UUID, list[Transaction]] = {}
+        for r in rows.values():
+            if r.transfer_group_id is not None:
+                groups.setdefault(r.transfer_group_id, []).append(r)
+        for legs in groups.values():
+            if len(legs) != 2:
+                raise TransferPairError("both legs of a transfer must be writable to dissolve it")
+        for legs in groups.values():
+            out, inn = (legs[0], legs[1]) if legs[0].amount < 0 else (legs[1], legs[0])
+            for leg in legs:
+                leg.transfer_group_id = None
+            await self._flush()
+            if out.superseded_by_id is None and inn.superseded_by_id is None:
+                self._s.add(
+                    TransferLink(
+                        id=uuid.uuid4(),
+                        household_id=self._household_id,
+                        outflow_id=out.id,
+                        outflow_account_id=out.account_id,
+                        inflow_id=inn.id,
+                        inflow_account_id=inn.account_id,
+                        origin="person",
+                    )
+                )
+            else:
+                for leg in legs:
+                    leg.is_transfer = False
+            self.counts["transfers_dissolved"] += 1
+        await self._flush()
+        audit.add(
+            self._s,
+            "ledger.transfer_pairs_dissolved",
+            household_id=self._household_id,
+            user_id=user,
+            ip=self._ip,
+            entity="account",
+            entity_id=account_id,
+            detail={"pairs": len(groups)},
+        )
+        return len(groups)
 
     # ------------------------------------------------------------------ splits
 
@@ -612,7 +832,7 @@ class LedgerWriter:
         A winner is un-superseded first, so the row it replaced counts again and gets back the
         state the winner holds. A paired leg's partner is released here while this session can
         lock it (counted as ``transfers_dissolved``; the caller should surface it). A partner this
-        session can't see is left to the Phase 4 orphan trigger, which stays the backstop.
+        session can't lock makes the orphan trigger refuse the delete (``LedgerNotFoundError``).
 
         Needs an acting user or a system job (household-wide) session.
         """
@@ -630,9 +850,14 @@ class LedgerWriter:
             await self.unsupersede_transaction(replaced)
         rows = await self._lock_group([tid])
         txn = rows[tid]
-        if txn.transfer_group_id is not None:
+        if (
+            txn.transfer_group_id is not None
+            and sum(r.transfer_group_id == txn.transfer_group_id for r in rows.values()) == 2
+        ):
             self._dissolve_group(txn, rows)
             await self._flush()
+        # A partner this session could not lock keeps the group, so the orphan trigger refuses
+        # the delete (42501, raised here as not-found) instead of leaving it half-paired.
         result = await self._db(
             self._s.execute(delete(Transaction).where(Transaction.id == tid)),
             TransactionNotFoundError,
@@ -950,6 +1175,136 @@ class LedgerWriter:
         if txn.superseded_by_id is not None:
             raise SupersededTransactionError("a superseded transaction cannot be changed")
 
+    async def _require_provenance(self, job_run_id: uuid.UUID | None) -> None:
+        """Automatic writers need an acting user, or a household-wide job session with its run."""
+        if self._user_id is None and not (
+            job_run_id is not None and await is_household_wide(self._s)
+        ):
+            raise LedgerRuleError("automatic pairing needs an acting user or a system job run")
+
+    async def _lock_leg_accounts(
+        self, leg_ids: Sequence[uuid.UUID], *, require_all: bool
+    ) -> dict[uuid.UUID, Account]:
+        """``FOR SHARE`` on the legs' accounts in id order, before any leg is locked (4.2).
+
+        An owner change takes ``FOR NO KEY UPDATE`` on the account, which conflicts, so a pair
+        cannot commit against an owner change in flight. A person's session can lock only the
+        accounts it may write: ``require_all`` raises if any is missing, otherwise at least one
+        must lock (a link is valid between any owners).
+        """
+        legs = (
+            await self._db(
+                self._s.execute(
+                    select(Transaction.id, Transaction.account_id).where(
+                        Transaction.id.in_(set(leg_ids))
+                    )
+                ),
+                TransactionNotFoundError,
+            )
+        ).all()
+        if len(legs) != len(set(leg_ids)):
+            raise TransactionNotFoundError("transaction not found")
+        wanted = sorted({account_id for _, account_id in legs})
+        locked = (
+            (
+                await self._db(
+                    self._s.execute(
+                        select(Account)
+                        .where(Account.id.in_(wanted))
+                        .order_by(Account.id)
+                        .with_for_update(read=True)
+                        .execution_options(populate_existing=True)
+                    ),
+                    AccountNotFoundError,
+                )
+            )
+            .scalars()
+            .all()
+        )
+        by_id = {a.id: a for a in locked}
+        if not by_id or (require_all and len(by_id) != len(wanted)):
+            raise AccountNotFoundError("account not found")
+        return by_id
+
+    def _edge_filter(self, out_id: uuid.UUID, in_id: uuid.UUID) -> ColumnElement[bool]:
+        return or_(
+            and_(
+                TransferRejection.kind == "leg",
+                TransferRejection.transaction_id.in_((out_id, in_id)),
+            ),
+            and_(
+                TransferRejection.kind == "pair",
+                TransferRejection.transaction_id == out_id,
+                TransferRejection.other_id == in_id,
+            ),
+        )
+
+    async def _rejected(self, out_id: uuid.UUID, in_id: uuid.UUID) -> bool:
+        found = await self._db(
+            self._s.execute(
+                select(TransferRejection.id).where(self._edge_filter(out_id, in_id)).limit(1)
+            ),
+            TransactionNotFoundError,
+        )
+        return found.first() is not None
+
+    async def _lift_rejections(self, out_id: uuid.UUID, in_id: uuid.UUID) -> None:
+        await self._db(
+            self._s.execute(delete(TransferRejection).where(self._edge_filter(out_id, in_id))),
+            TransactionNotFoundError,
+        )
+
+    async def _reject(
+        self,
+        kind: str,
+        txn: tuple[uuid.UUID, uuid.UUID],
+        other: tuple[uuid.UUID, uuid.UUID] | None = None,
+    ) -> None:
+        """Insert a rejection; each side is ``(transaction_id, account_id)``."""
+        await self._db(
+            self._s.execute(
+                pg_insert(TransferRejection)
+                .values(
+                    household_id=self._household_id,
+                    kind=kind,
+                    transaction_id=txn[0],
+                    transaction_account_id=txn[1],
+                    other_id=None if other is None else other[0],
+                    other_account_id=None if other is None else other[1],
+                    rejected_by_person_id=func.app_person_id(),
+                )
+                .on_conflict_do_nothing()
+            ),
+            TransactionNotFoundError,
+        )
+
+    async def _link_of(self, transaction_id: uuid.UUID) -> TransferLink | None:
+        """The link this session can see that names ``transaction_id`` as a leg."""
+        return (
+            await self._db(
+                self._s.execute(
+                    select(TransferLink).where(
+                        or_(
+                            TransferLink.outflow_id == transaction_id,
+                            TransferLink.inflow_id == transaction_id,
+                        )
+                    )
+                ),
+                TransactionNotFoundError,
+            )
+        ).scalar_one_or_none()
+
+    async def _has_link(self, out_id: uuid.UUID, in_id: uuid.UUID) -> bool:
+        found = await self._db(
+            self._s.execute(
+                select(TransferLink.id)
+                .where(or_(TransferLink.outflow_id == out_id, TransferLink.inflow_id == in_id))
+                .limit(1)
+            ),
+            TransactionNotFoundError,
+        )
+        return found.first() is not None
+
     async def _lock_group(self, ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, Transaction]:
         """Lock the requested rows and every visible leg of their transfer groups, in id order.
 
@@ -1053,26 +1408,39 @@ class LedgerWriter:
             )
         await self._flush()
 
-    async def _currency(self, account_id: uuid.UUID) -> str:
-        currency = (
-            await self._db(
-                self._s.execute(select(Account.currency).where(Account.id == account_id)),
-                AccountNotFoundError,
-            )
-        ).scalar_one_or_none()
-        if currency is None:
-            raise AccountNotFoundError("account not found")
-        return currency
-
     async def _check_pair(
-        self, a: Transaction, b: Transaction, *, amount_a: Decimal | None = None
+        self,
+        a: Transaction,
+        b: Transaction,
+        *,
+        amount_a: Decimal | None = None,
+        accounts: dict[uuid.UUID, Account] | None = None,
+        owners: bool = True,
     ) -> None:
-        def leg(t: Transaction, amount: Decimal, currency: str) -> TransferLeg:
-            return TransferLeg(t.id, t.household_id, t.account_id, amount, currency)
+        """Run the pair rules. Owners come from the locked ``accounts`` when given (4.2)."""
+
+        async def account(t: Transaction) -> Account:
+            if accounts is not None and t.account_id in accounts:
+                return accounts[t.account_id]
+            found = (
+                await self._db(
+                    self._s.execute(select(Account).where(Account.id == t.account_id)),
+                    AccountNotFoundError,
+                )
+            ).scalar_one_or_none()
+            if found is None:
+                raise AccountNotFoundError("account not found")
+            return found
+
+        async def leg(t: Transaction, amount: Decimal) -> TransferLeg:
+            acct = await account(t)
+            owner = acct.owner_person_id
+            return TransferLeg(
+                t.id, t.household_id, t.account_id, amount, acct.currency, owner if owners else None
+            )
 
         validate_transfer_pair(
-            leg(a, a.amount if amount_a is None else amount_a, await self._currency(a.account_id)),
-            leg(b, b.amount, await self._currency(b.account_id)),
+            await leg(a, a.amount if amount_a is None else amount_a), await leg(b, b.amount)
         )
 
     def _audit(
