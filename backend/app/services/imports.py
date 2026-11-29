@@ -53,6 +53,7 @@ from app.domain.statement_parse import (
 from app.importers.export_statement import csv_statement, ofx_statement
 from app.importers.pdf_text import MAX_PDF_BYTES, pdf_to_text
 from app.importers.profile_loader import load_csv_profiles, load_profiles
+from app.jobs.queue import arq_pool
 from app.models import Account, Document, ImportRun
 from app.schemas.imports import (
     ImportAccountOut,
@@ -63,7 +64,7 @@ from app.schemas.imports import (
     ImportRunPage,
 )
 from app.security.ratelimit import RateLimiter
-from app.services import audit
+from app.services import audit, refresh
 from app.services.context import RequestContext
 from app.services.errors import ApiError
 from app.services.plaid_slots import assert_can_import
@@ -662,6 +663,13 @@ class ImportService:
             raise UploadRefused(
                 "db_error", "server_error", "The statement couldn't be saved."
             ) from None
+        if existing is None:
+            # PHASE-4 7.1 C4d: a committed import enqueues the household's ledger refresh, so its
+            # transfer suggestions appear. A re-upload changed nothing and enqueues nothing. A
+            # queue outage is logged inside request_auto_refresh and never fails the import.
+            await refresh.request_auto_refresh(
+                self.ctx.factory, arq_pool(self.ctx.redis), self.principal.household_id
+            )
         async with self._session() as s:
             doc = (
                 await s.execute(select(Document.filename).where(Document.id == result.document_id))

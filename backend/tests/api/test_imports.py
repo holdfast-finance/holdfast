@@ -141,6 +141,42 @@ async def test_upload_returns_blocks_with_string_money(
     assert len(tx.json()["items"]) == 3
 
 
+async def test_a_new_import_enqueues_one_ledger_refresh_and_a_reupload_none(
+    owner: Owner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from app.services import refresh
+
+    request = AsyncMock(return_value=None)
+    monkeypatch.setattr(refresh, "request_auto_refresh", request)
+    data = pdf_bytes(NFCU_CARD)
+    assert (await upload(owner.client, data)).status_code == 200
+    assert request.await_count == 1
+    assert request.await_args.args[2] == uuid.UUID(owner.household["id"])
+    assert (await upload(owner.client, data, "renamed copy.pdf")).status_code == 200
+    assert request.await_count == 1, "a re-upload changed nothing, so no refresh"
+
+
+async def test_a_refused_import_enqueues_no_refresh(
+    owner: Owner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from app.services import imports, refresh
+
+    request = AsyncMock(return_value=None)
+    monkeypatch.setattr(refresh, "request_auto_refresh", request)
+
+    async def boom(*a: object, **k: object) -> None:
+        raise RuntimeError("never shown")
+
+    monkeypatch.setattr(imports, "import_statement", boom)
+    with pytest.raises(RuntimeError):
+        await upload(owner.client, pdf_bytes(NFCU_CARD))
+    assert request.await_count == 0
+
+
 async def test_reupload_is_a_noop_that_returns_the_same_document(
     app: FastAPI, owner: Owner, store: Path
 ) -> None:
