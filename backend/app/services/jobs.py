@@ -124,14 +124,13 @@ async def push(
 ) -> bool:
     """(Re-)push an unfinished run to arq under ``_job_id=run_id``. Returns whether it pushed.
 
-    ``queued`` and ``running`` go out now; ``retrying`` waits for ``next_attempt_at``. arq
-    drops the push if it still holds that job id (queued, deferred or in progress), so this only
-    ever revives a run arq has lost. Finished runs are never pushed.
+    Pending runs wait for ``next_attempt_at`` when set. arq drops the push if it still holds that
+    job id (queued, deferred or in progress). Finished runs are never pushed.
     """
     if status not in CLAIMABLE:
         return False
     args = (job_name, str(household_id), str(run_id), payload_json)
-    if status == "retrying" and next_attempt_at is not None:
+    if status in PENDING and next_attempt_at is not None:
         await queue.enqueue_job(*args, _job_id=str(run_id), _defer_until=next_attempt_at)
     else:
         await queue.enqueue_job(*args, _job_id=str(run_id))
@@ -147,6 +146,7 @@ async def enqueue[P: JobPayload](
     household_id: uuid.UUID,
     requested_by: uuid.UUID | None,
     idempotency_key: str,
+    defer_until: datetime | None = None,
 ) -> EnqueueResult:
     """Validate, authorize, record and queue one run. Same ``(household, job, key)`` twice = one
     run.
@@ -171,6 +171,9 @@ async def enqueue[P: JobPayload](
     chained job keeps its requester. Reusing a key under another requester raises
     ``IdempotencyConflict``, like a different payload.
 
+    The first enqueue records ``defer_until`` as the queued run's scheduled time, so
+    redelivery keeps the original schedule even if Redis has lost the job.
+
     A duplicate whose run is unfinished is pushed to arq again (see :func:`push`), which heals a
     crash between commit and push and a run arq dropped (its backstop timeout).
     """
@@ -183,6 +186,7 @@ async def enqueue[P: JobPayload](
         requested_by=requested_by,
         household_wide=False,
         idempotency_key=idempotency_key,
+        defer_until=defer_until,
     )
 
 
@@ -196,6 +200,7 @@ async def _enqueue[P: JobPayload](
     requested_by: uuid.UUID | None,
     household_wide: bool,
     idempotency_key: str,
+    defer_until: datetime | None = None,
 ) -> EnqueueResult:
     """:func:`enqueue`, with the reference check optionally household-wide.
 
@@ -219,6 +224,7 @@ async def _enqueue[P: JobPayload](
             requested_by,
             household_wide,
             idempotency_key,
+            defer_until,
         )
     except OperationalError as exc:
         if getattr(exc.orig, "sqlstate", None) != LOCK_NOT_AVAILABLE:
@@ -255,6 +261,7 @@ async def _record(
     requested_by: uuid.UUID | None,
     household_wide: bool,
     idempotency_key: str,
+    defer_until: datetime | None,
 ) -> tuple[uuid.UUID, str, bool, datetime | None]:
     """Check references and insert (or find) the run, in one transaction with a lock timeout.
 
@@ -274,14 +281,15 @@ async def _record(
                 payload=body,
                 requested_by=requested_by,
                 max_attempts=spec.retry.max_attempts,
+                next_attempt_at=defer_until,
             )
             .on_conflict_do_nothing(index_elements=["household_id", "job_name", "idempotency_key"])
             .returning(JobRun.id)
         )
         new_id = (await s.execute(stmt)).scalar_one_or_none()
-        next_attempt_at: datetime | None = None
         if new_id is not None:
             run_id, status, created = new_id, "queued", True
+            next_attempt_at = defer_until
         else:
             row = (
                 await s.execute(
@@ -329,9 +337,9 @@ async def stalled_runs(
 ) -> list[StalledRun]:
     """Unfinished runs of one household that arq may have lost, oldest first.
 
-    ``queued`` for longer than ``pending_grace``, ``retrying`` more than ``pending_grace`` past
-    ``next_attempt_at``, and ``running`` for longer than ``running_after`` (the caller narrows
-    that per job, from its timeout). Read-only; the database's clock is the only clock.
+    Pending runs more than ``pending_grace`` past their scheduled time, and ``running`` runs
+    older than ``running_after`` (the caller narrows that per job, from its timeout). Read-only;
+    the database's clock is the only clock.
     """
     now = func.now()
     async with scoped_session(factory, household_id, None) as s:
@@ -349,8 +357,7 @@ async def stalled_runs(
                 .where(
                     JobRun.household_id == household_id,
                     or_(
-                        (JobRun.status == "queued") & (JobRun.enqueued_at < now - pending_grace),
-                        (JobRun.status == "retrying")
+                        JobRun.status.in_(PENDING)
                         & (
                             func.coalesce(JobRun.next_attempt_at, JobRun.enqueued_at)
                             < now - pending_grace

@@ -404,7 +404,11 @@ def test_duplicate_keys_are_order_free_and_check_safe(
     assert one == two
     assert len(one) == 1
     assert_key_ok(one[0])
-    assert str(amount) not in one[0].dedupe_key
+    # The key carries the transaction ids; a UUID like ...-5e3a... would match "-5".
+    key = one[0].dedupe_key
+    for i in ids:
+        key = key.replace(str(i), "")
+    assert str(amount) not in key
 
 
 @pytest.mark.parametrize(

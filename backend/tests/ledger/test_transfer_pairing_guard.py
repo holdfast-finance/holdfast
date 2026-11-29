@@ -1,5 +1,4 @@
-"""The matcher must not be reachable from a request or a scheduler until C6 adds a rejection
-record (see app/services/transfer_pairing.py)."""
+"""Only the ledger refresh handler may schedule automatic transfer pairing."""
 
 from __future__ import annotations
 
@@ -7,17 +6,20 @@ import re
 from pathlib import Path
 
 APP = Path(__file__).resolve().parents[2] / "app"
-NAMES = re.compile(r"pair_transfers|apply_transfer_pair|transfer_pairing")
+NAMES = re.compile(r"pair_transfers|apply_transfer_pair|apply_transfer_link|transfer_pairing")
 GUARDED = ("api", "jobs", "worker", "agent")
 SINGLE_FILES = ("main.py",)
+HANDLER = APP / "jobs/handlers/ledger_refresh.py"
 
 
-def test_matcher_is_not_wired_to_api_or_jobs() -> None:
+def test_matcher_is_wired_only_to_ledger_refresh() -> None:
     assert all((APP / top).is_dir() for top in GUARDED)
+    assert HANDLER.is_file()
     hits = [
         f"{path.relative_to(APP).as_posix()}:{n}"
         for top in GUARDED
         for path in sorted((APP / top).rglob("*.py"))
+        if path != HANDLER
         for n, line in enumerate(path.read_text().splitlines(), start=1)
         if NAMES.search(line)
     ]
