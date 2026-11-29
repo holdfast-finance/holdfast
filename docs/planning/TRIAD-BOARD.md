@@ -34,7 +34,7 @@ Phase 5 contract). Nobody else writes under `backend/alembic/` or `backend/app/m
 | Frontend | P9b-map, P9d | Preview/decision sheet, Sync Health page | P4-preview, P7/P8 (mocks earlier) |
 | Frontend | A1w, W2, W3, W4 | Account owner sheet, rules UI, transfers tab, recurring tab | A1, C3e, C4e, C5d (mocks earlier) |
 | Frontend | B5 | Budgets, Forecast, Dashboard v1, PWA app shell | B1–B3 |
-| Forecast | B3 | Forecast with backtest vs seasonal-naive (Ledger, opus) | C5b |
+| Forecast | B3 | Forecast with backtest vs seasonal-naive (Ledger, opus). The pure half B3a is Starforge's (below) | C5b |
 | Gates | F11, F12, P10, I6, C7, B6 | Protected CI paths, phase acceptance (Sounding) | per phase |
 
 ## Anvil (Codex): Plaid and import pipeline (backend, full-stack)
@@ -65,7 +65,20 @@ Lane: Ledger. Reviewers per contract (Ledger independent run for money, Bulwark 
 | 4 | **C4c** | M3 transfer models and writer changes, `pair_transfers` v2 (**migration token**) | C3b merged, token |
 | 5 | **C4d** → **C4e** | `ledger.refresh` job steps 0–2; transfer endpoints | C4c; C6a (merged) |
 | 6 | **C5b** → **C5d** | M4 recurring store and job step 3 (**token**); recurring endpoints | C5c (merged), C4d |
-| 7 | **B1**, **B2**, **B4** | Budget status service; metrics `v_*` views + matview refresh; alerts engine | K-P5 contract, C5b |
+| 7 | **B1**, **B2**, **B4** | Budget status service; metrics `v_*` views + matview refresh; alerts engine. The pure halves B1a, B2a and B4a are Starforge's (below); Helm builds B1b/B1c, B2b and B4b/B4c on top of them | K-P5 contract, C5b |
+
+## Starforge (the owner's factory): Phase 5 pure domain
+
+Assigned by the owner on 2026-11-28 under the Starforge lane in [AGENTS.md](../../AGENTS.md). One
+story = one `starforge/` branch = one PR, held for the owner before it is pushed; only Keel merges.
+No database, migration or schema: §4 of the [Phase 5 contract](../phases/PHASE-5-contract.md).
+
+| Story | What | Depends |
+|---|---|---|
+| **B1a** | `app/domain/budgets.py` (§4.1) | — |
+| **B2a** | `app/domain/metrics.py` (§4.2) | — |
+| **B3a** | `app/domain/forecast.py` (§4.3, ADR 0041) | — |
+| **B4a** | `app/domain/alerts.py` (§4.4, ADR 0042) | B1a, B3a (types) |
 
 ## Done toward 0.1.0-beta.1
 
