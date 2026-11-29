@@ -64,7 +64,7 @@ async def _txn(
 
 async def _run(f: Factory, hid: uuid.UUID):  # type: ignore[no-untyped-def]
     async with scoped_session(f, hid, None, household_wide=True) as s:
-        return await pair_transfers(s, hid, FROM, TO)
+        return await pair_transfers(s, hid, FROM, TO, job_run_id=uuid.uuid4())
 
 
 async def _spend(f: Factory, hid: uuid.UUID) -> Decimal:
@@ -269,7 +269,7 @@ async def test_audit_names_the_matcher(factory: Factory, household: uuid.UUID) -
                 select(AuditLog.detail).where(AuditLog.action == "ledger.transfer_auto_paired")
             )
         ).scalar_one()
-    assert detail["actor"] == "transfer_matcher" and detail["job_run_id"] is None
+    assert detail["actor"] == "transfer_matcher" and detail["job_run_id"] is not None
 
 
 async def test_manual_mark_and_pending_are_rechecked_at_write_time(
@@ -302,7 +302,7 @@ async def test_result_does_not_depend_on_the_window(factory: Factory, household:
     await _txn(factory, household, c, "30.00", 20)  # same-day competitor, 5 days away
     for lo, hi in ((date(2026, 3, 15), date(2026, 3, 15)), (FROM, TO)):
         async with scoped_session(factory, household, None, household_wide=True) as s:
-            report = await pair_transfers(s, household, lo, hi)
+            report = await pair_transfers(s, household, lo, hi, job_run_id=uuid.uuid4())
         assert not report.paired
         assert any(x.transaction_id == out for x in report.ambiguous)
 
