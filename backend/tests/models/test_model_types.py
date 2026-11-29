@@ -23,6 +23,7 @@ NUMERIC_KINDS: dict[str, tuple[int, int]] = {
     "price": (18, 8),
     "ratio": (5, 4),
     "rate": (7, 4),
+    "series_confidence": (4, 3),
 }
 NUMERIC_COLUMNS: dict[tuple[str, str], str] = {
     ("transaction", "amount"): "money",
@@ -58,6 +59,10 @@ NUMERIC_COLUMNS: dict[tuple[str, str], str] = {
     ("import_run", "closing_balance"): "money",
     ("import_run", "txn_sum"): "money",
     ("import_run", "balance_diff"): "money",
+    ("recurring_series", "typical_amount"): "money",
+    ("recurring_series", "amount_low"): "money",
+    ("recurring_series", "amount_high"): "money",
+    ("recurring_series", "confidence"): "series_confidence",
 }
 
 

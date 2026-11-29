@@ -25,6 +25,7 @@ from app.models.identity import AppUser, AuthSession, TotpRecoveryCode, Webauthn
 from app.models.imports import ImportRun, SyncRun
 from app.models.investments import Holding, InvestmentTxn, Liability, Security
 from app.models.jobs import JobRun
+from app.models.recurring import RecurringMember, RecurringSeries
 from app.models.tax import EstimateSnapshot, TaxItem, TaxScenario, TaxYear
 from app.models.transactions import Category, Rule, Transaction, TransactionSplit
 from app.models.transfers import (
@@ -65,6 +66,8 @@ __all__ = [
     "ParsedField",
     "Person",
     "PlaidLinkSlot",
+    "RecurringMember",
+    "RecurringSeries",
     "Rule",
     "Security",
     "SyncRun",

@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.db import create_session_factory
 from app.jobs.runner import RunnerDeps
+from app.services.recurring_pool import RecurringPool
 from tests.conftest import _reachable, _unavailable, env_redis_url
 from tests.models import conftest as models_conftest
 
@@ -52,8 +53,12 @@ def households(
 @pytest.fixture
 async def deps(app_url: str, migrated: str) -> AsyncIterator[RunnerDeps]:
     engine = create_async_engine(app_url)
-    yield RunnerDeps(engine=engine, factory=create_session_factory(engine))
-    await engine.dispose()
+    pool = RecurringPool()
+    try:
+        yield RunnerDeps(engine=engine, factory=create_session_factory(engine), cpu_pool=pool)
+    finally:
+        pool.close()
+        await engine.dispose()
 
 
 @pytest.fixture

@@ -41,7 +41,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from arq import Retry
 from arq.worker import Function, func
@@ -63,6 +63,9 @@ from app.jobs.registry import (
 from app.logging import get_logger
 from app.services import jobs as job_runs
 
+if TYPE_CHECKING:
+    from app.services.recurring_pool import RecurringPool
+
 log = get_logger(__name__)
 
 Outcome = Literal["succeeded", "failed", "skipped", "rejected"]
@@ -81,6 +84,7 @@ class RunnerDeps:
 
     engine: AsyncEngine
     factory: async_sessionmaker[AsyncSession]
+    cpu_pool: RecurringPool | None = None
 
 
 def _parse_ids(args: Sequence[object]) -> tuple[uuid.UUID, uuid.UUID, str] | None:
@@ -211,6 +215,7 @@ async def _handle(run: _Run, stored: dict[str, Any], delivered: JobPayload) -> O
                     requested_by=run.requested_by,
                     session=session,
                     factory=HouseholdSessions(run.deps.factory, run.household_id),
+                    cpu_pool=run.deps.cpu_pool,
                 )
                 await spec.handler(ctx, payload)
                 await job_runs.mark_succeeded(session, run.run_id, run.attempt)

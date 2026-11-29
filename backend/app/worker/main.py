@@ -22,6 +22,7 @@ from app.jobs.registry import discover_jobs
 from app.jobs.runner import CTX_KEY, RunnerDeps, arq_function, sweep_stalled_runs
 from app.logging import configure_logging, get_logger
 from app.security import crypto
+from app.services.recurring_pool import RecurringPool
 
 log = get_logger(__name__)
 
@@ -57,13 +58,17 @@ async def startup(ctx: dict[str, Any]) -> None:
     if (key := get_settings().fernet_key) is not None:
         crypto.load_ring(key)  # malformed or duplicate keys fail startup
     engine = create_engine(get_settings())
-    ctx[CTX_KEY] = RunnerDeps(engine=engine, factory=create_session_factory(engine))
+    ctx[CTX_KEY] = RunnerDeps(
+        engine=engine, factory=create_session_factory(engine), cpu_pool=RecurringPool()
+    )
     log.info("worker.startup", version=__version__, jobs=len(discover_jobs()))
 
 
 async def shutdown(ctx: dict[str, Any]) -> None:
     deps: RunnerDeps | None = ctx.get(CTX_KEY)
     if deps is not None:
+        if deps.cpu_pool is not None:
+            deps.cpu_pool.close()
         await deps.engine.dispose()
     log.info("worker.shutdown")
 
