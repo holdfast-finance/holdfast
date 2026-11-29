@@ -16,6 +16,13 @@ _CONTACT = re.compile(
     r")(?!\d))"
 )
 
+# A bare 9-digit run right after an SSN word is an SSN, so it keeps no digits.
+_SSN_WORD = re.compile(
+    r"(?<![^\W\d_])(?P<word>ssn|social security(?: number)?|tax id|taxpayer id|tin|itin)"
+    r"(?![^\W\d_])(?P<gap>\D{0,20}?)(?<!\d)\d{9}(?!\d)",
+    re.IGNORECASE,
+)
+
 _DATE_OR_AMOUNT = (
     r"\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?!\d)"
     r"|\d{1,3}(?:,\d{3}(?!\d))++(?:\.\d{2}(?!\d))?"
@@ -24,7 +31,7 @@ _DATE_OR_AMOUNT = (
 # Each iteration consumes a whole digit group. A date or amount also ends a preceding run.
 _NUMERIC = re.compile(
     rf"{_SHORT_MASK}|(?<!\d)(?:{_DATE_OR_AMOUNT}"
-    rf"|(?P<run>\d++(?:[- \t]++(?!{_DATE_OR_AMOUNT})\d++)*+))"
+    rf"|(?P<run>\d++(?:[- \t]++(?!{_DATE_OR_AMOUNT})\d++|\.(?=\d{{3}})\d++)*+))"
 )
 _NON_DIGIT = re.compile(r"\D")
 
@@ -44,6 +51,7 @@ def redact(text: str) -> str:
     Conventional phone formatting takes precedence over account masking. Bare digit runs
     use the account mask because they carry no phone formatting.
     """
+    text = _SSN_WORD.sub(lambda match: f"{match['word']}{match['gap']}[SSN]", text)
     text = _CONTACT.sub(lambda match: f"[{match.lastgroup}]" if match.lastgroup else match[0], text)
     return _NUMERIC.sub(_mask_number, text)
 
