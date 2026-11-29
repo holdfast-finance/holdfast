@@ -118,15 +118,16 @@ def test_recurring_guessed_foreign_keys(
         # RETURNING reads the row back, and the other household's account is not visible.
         assert error.value.orig.sqlstate == "42501"
 
-        for series, account, txn in (
-            (sid, a.accounts["joint"], b.transactions["joint"]),
-            (sid, a.accounts["joint"], a.transactions["shared"]),
-            (other_series, a.accounts["joint"], a.transactions["joint"]),
-            (other_series, b.accounts["joint"], b.transactions["joint"]),
+        for series, account, txn, state in (
+            (sid, a.accounts["joint"], b.transactions["joint"], "23503"),
+            (sid, a.accounts["joint"], a.transactions["shared"], "23503"),
+            (other_series, a.accounts["joint"], a.transactions["joint"], "23503"),
+            # The other household's account is not writable, so the policy refuses it first.
+            (other_series, b.accounts["joint"], b.transactions["joint"], "42501"),
         ):
             with pytest.raises(DBAPIError) as error, conn.begin_nested():
                 _member(conn, a.id, account, series, txn)
-            assert error.value.orig.sqlstate == "23503"
+            assert error.value.orig.sqlstate == state
 
 
 def test_guard_blocks_schedule_edits_even_without_rls(
