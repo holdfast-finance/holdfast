@@ -15,8 +15,10 @@ post a `challenge` on the bus rather than inventing API shape, schema or UI in c
 
 ## Migration token queue (one holder at a time; Keel assigns)
 
-`C3b` (0012, PR #91, Keel) → `C4c` (M3, Helm) → `C5b` (M4, Helm) → Phase 5 schema (B1/B2, per the
-Phase 5 contract). Nobody else writes under `backend/alembic/` or `backend/app/models/`.
+`C3b` (0012, PR #91, Keel) → `C4c` (M3, Starforge) → `C5b` (M4, Starforge) → `B1b` (M5, Starforge) →
+`B2b` (M6, Starforge) → Phase 5 M7/M8 (B3b, B4b, per the Phase 5 contract). Nobody else writes
+under `backend/migrations/` or `backend/app/models/`. The owner moved Helm's schema stories to
+Starforge on 2026-11-28 (see the Starforge section); the token passes in this order.
 
 ## Shared-file order (avoid rebase fights)
 
@@ -62,10 +64,10 @@ Lane: Ledger. Reviewers per contract (Ledger independent run for money, Bulwark 
 | 1 | **A1** | `PATCH /accounts/{id}` owner/visibility, `AccountService`, owner fields; 409 while paired | — (start now) |
 | 2 | **H1** | `docs/ops/backup.md` runbook plus one verified synthetic restore in `holdfast-sandbox` | H2 (#89) |
 | 3 | **C3e** | `RuleService`, `/api/rules`, ingest-time rules in import and `IngestService` | C3b, C3d, P2b |
-| 4 | **C4c** | M3 transfer models and writer changes, `pair_transfers` v2 (**migration token**) | C3b merged, token |
-| 5 | **C4d** → **C4e** | `ledger.refresh` job steps 0–2; transfer endpoints | C4c; C6a (merged) |
-| 6 | **C5b** → **C5d** | M4 recurring store and job step 3 (**token**); recurring endpoints | C5c (merged), C4d |
-| 7 | **B1**, **B2**, **B4** | Budget status service; metrics `v_*` views + matview refresh; alerts engine. The pure halves B1a, B2a and B4a are Starforge's (below); Helm builds B1b/B1c, B2b and B4b/B4c on top of them | K-P5 contract, C5b |
+| 4 | ~~C4c~~ | Moved to Starforge (below) | — |
+| 5 | ~~C4d → C4e~~ | Moved to Starforge (below) | — |
+| 6 | ~~C5b → C5d~~ | Moved to Starforge (below) | — |
+| 7 | **B4b**, **B4c** | Alerts engine (M8) and endpoints. B1a, B2a, B4a (merged) and B1b, B1c, B2b are Starforge's (below) | B4a, B1b, B3b, C4d |
 
 ## Starforge (the owner's factory): Phase 5 pure domain
 
@@ -79,6 +81,32 @@ No database, migration or schema: §4 of the [Phase 5 contract](../phases/PHASE-
 | **B2a** | `app/domain/metrics.py` (§4.2) | — |
 | **B3a** | `app/domain/forecast.py` (§4.3, ADR 0041) | — |
 | **B4a** | `app/domain/alerts.py` (§4.4, ADR 0042) | B1a, B3a (types) |
+
+Done: B1a (#118), B2a (#117), B3a (#116, #120), B4a (#119).
+
+**Helm's ledger queue, moved to Starforge by the owner on 2026-11-28.** Same contracts and
+reviewers as before ([Phase 4](../phases/PHASE-4-contract.md), [Phase 5](../phases/PHASE-5-contract.md));
+the migration token passes in the order above, and every push that touches `backend/migrations/`
+or `backend/app/models/` waits for the owner.
+
+| Story | What | Depends |
+|---|---|---|
+| **C4c** | M3 transfer models and writer changes, `pair_transfers` v2 (**migration token**) | C3b (merged) |
+| **C4d** | `ledger.refresh` job steps 0–2 | C4c; C6a (merged) |
+| **C4e** | Transfer endpoints | C4d |
+| **C5b** | M4 recurring store and job step 3 (**token**) | C5c (merged), C4d |
+| **C5d** | Recurring endpoints | C5b |
+| **B1b** | M5 budgets schema, `v_ledger_lines`, `services/budgets.py` (**token**) | B1a (merged), C5b |
+| **B1c** | `/budgets` routes and schemas | B1b |
+| **B2b** | M6 metric views, `services/metrics.py`, `/metrics` routes (**token**) | B1b, B2a (merged) |
+
+**Stretch lanes, moved to Starforge by the owner on 2026-11-28** (ROADMAP "Stretch lanes"). Pure,
+no database.
+
+| Story | What | Depends |
+|---|---|---|
+| **A1-redaction** | Redaction library with property tests (ROADMAP stretch A1) | — |
+| **K1** | Descriptor/xpub parsing and derivation vectors (ROADMAP stretch K1) | — |
 
 ## Done toward 0.1.0-beta.1
 
