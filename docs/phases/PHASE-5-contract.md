@@ -509,7 +509,7 @@ def to_assign(statuses: Sequence[LineStatus]) -> Decimal
     # Σ planned(income) − Σ planned(spending) − Σ planned(saving). Zero-based balance is to_assign == 0.
 ```
 Property tests:
-- rollover is linear: the sum of every period's `remaining` equals `Σ planned − Σ actual`
+- rollover is linear (D7): each period's `remaining` equals `Σ planned − Σ actual` over that period and every earlier one, so the last period's `remaining` equals the budget's `Σ planned − Σ actual`. (The sum of every period's `remaining` is not that: two periods planning 100 and spending 90 give 10, then 20.)
 - periods tile without gaps or overlap
 - `planned_for` is monotonic in versions
 - order independence
