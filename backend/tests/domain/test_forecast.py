@@ -105,7 +105,22 @@ def test_semi_monthly_keeps_the_pair_of_days() -> None:
 
 def test_late_series_is_due_the_day_after_origin() -> None:
     s = series(Cadence.MONTHLY, date(2026, 6, 20), status="late")
-    assert days_of(s, ORIGIN, 40) == [date(2026, 7, 1), date(2026, 8, 1)]
+    assert days_of(s, ORIGIN, 40) == [date(2026, 7, 1), date(2026, 7, 20)]
+
+
+def test_late_series_moves_only_its_overdue_occurrence() -> None:
+    origin = date(2026, 6, 28)
+    s = series(Cadence.MONTHLY, date(2026, 6, 5), status="late")
+    assert days_of(s, origin, 80) == [
+        date(2026, 6, 29),
+        date(2026, 7, 5),
+        date(2026, 8, 5),
+        date(2026, 9, 5),
+    ]
+    on_time = series(Cadence.MONTHLY, date(2026, 6, 5))
+    assert days_of(on_time, origin, 80) == [date(2026, 7, 5), date(2026, 8, 5), date(2026, 9, 5)]
+    cancelled = series(Cadence.MONTHLY, date(2026, 6, 5), "possibly_cancelled")
+    assert days_of(cancelled, origin, 80) == []
 
 
 def test_possibly_cancelled_projects_nothing() -> None:
