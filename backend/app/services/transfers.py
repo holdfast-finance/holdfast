@@ -19,7 +19,6 @@ from decimal import Decimal
 from typing import TypeVar
 
 from sqlalchemy import func, or_, select
-from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -273,41 +272,56 @@ class TransferService:
     async def reject_suggestion(self, suggestion_id: uuid.UUID, scope: str) -> None:
         async def op(w: LedgerWriter, s: AsyncSession) -> None:
             sug = await self._suggestion(s, suggestion_id)
-            legs = await self._legs(s, [sug.outflow_id, sug.inflow_id])
-            by = func.app_person_id()
-            values: list[tuple[str, uuid.UUID, uuid.UUID, uuid.UUID | None, uuid.UUID | None]]
-            if scope == "pair":
-                values = [
-                    (
-                        "pair",
-                        sug.outflow_id,
-                        sug.outflow_account_id,
-                        sug.inflow_id,
-                        sug.inflow_account_id,
-                    )
-                ]
-            else:
-                values = [
-                    ("leg", leg.id, leg.account_id, None, None)
-                    for leg in legs.values()
-                    if leg.writable
-                ]
-            if not values:
+            ids = [sug.outflow_id, sug.inflow_id]
+            legs = await self._legs(s, ids)
+            if len(legs) != 2:
+                raise ApiError("conflict", _GONE)
+            writable = sorted(i for i, leg in legs.items() if leg.writable)
+            if scope == "legs" and not writable:
                 raise ApiError("not_found", _NOT_FOUND)
-            for kind, transaction_id, account_id, other_id, other_account_id in values:
-                await s.execute(
-                    pg_insert(TransferRejection)
-                    .values(
-                        household_id=self.principal.household_id,
-                        rejected_by_person_id=by,
-                        kind=kind,
-                        transaction_id=transaction_id,
-                        transaction_account_id=account_id,
-                        other_id=other_id,
-                        other_account_id=other_account_id,
+            # 4.2: a writer that inserts a rejection locks first (the legs' accounts FOR SHARE,
+            # then the legs it can write, each in id order) and re-checks under the lock. A pair
+            # that committed first is seen below; one that waits for these locks re-checks and
+            # finds the rejection. The helpers are the writer's; a public LedgerWriter.reject_*
+            # method is a C4c follow-up, since ledger_service.py isn't C4e's file.
+            if writable:
+                await w._lock_leg_accounts(writable, require_all=True)
+                await w._lock_group(writable)
+            # Its own statement after the locks: READ COMMITTED takes a fresh snapshot.
+            state = {
+                r[0]: (bool(r[1]), r[2])
+                for r in (
+                    await s.execute(
+                        select(
+                            Transaction.id, Transaction.is_transfer, Transaction.transfer_group_id
+                        ).where(Transaction.id.in_(ids), Transaction.superseded_by_id.is_(None))
                     )
-                    .on_conflict_do_nothing()
+                ).all()
+            }
+            if len(state) != 2:
+                raise ApiError("conflict", _GONE)
+            if scope == "pair":
+                group_out, group_in = state[sug.outflow_id][1], state[sug.inflow_id][1]
+                linked = (
+                    await s.execute(
+                        select(TransferLink.id).where(
+                            TransferLink.outflow_id == sug.outflow_id,
+                            TransferLink.inflow_id == sug.inflow_id,
+                        )
+                    )
+                ).first()
+                if (group_out is not None and group_out == group_in) or linked is not None:
+                    raise ApiError("conflict", _GONE)
+                await w._reject(
+                    "pair",
+                    (sug.outflow_id, sug.outflow_account_id),
+                    (sug.inflow_id, sug.inflow_account_id),
                 )
+            else:
+                if any(state[i][0] for i in writable):
+                    raise ApiError("conflict", _GONE)
+                for leg_id in writable:
+                    await w._reject("leg", (leg_id, legs[leg_id].account_id))
 
         await self._run(op)
 

@@ -268,6 +268,33 @@ async def test_reject_pair_versus_legs(app: FastAPI, owner: Owner) -> None:
         await w.sam_client.aclose()
 
 
+async def test_reject_after_the_pair_committed_is_a_conflict(app: FastAPI, owner: Owner) -> None:
+    """4.2: a rejection re-checks under the legs' locks. A pair that committed first wins, and
+    the reject returns 409 without recording anything (deterministic: the pair commits first)."""
+    w = await _world(app, owner)
+    try:
+        a_out, a_in = await _move(app, w, "mine_private", "mine_shared")
+        b_out, b_in = await _move(app, w, "mine_private", "mine_shared", "20.00")
+        pair_sid = await _suggest(app, w, w.me, ("mine_private", a_out), ("mine_shared", a_in))
+        legs_sid = await _suggest(app, w, w.me, ("mine_private", b_out), ("mine_shared", b_in))
+        for out_id, in_id in ((a_out, a_in), (b_out, b_in)):
+            r = await owner.client.post(
+                "/api/transfers/pairs", json={"outflow_id": str(out_id), "inflow_id": str(in_id)}
+            )
+            assert r.status_code == 200, r.text
+
+        r = await owner.client.post(f"/api/transfers/suggestions/{pair_sid}/reject", json={})
+        assert r.status_code == 409, r.text
+        r = await owner.client.post(
+            f"/api/transfers/suggestions/{legs_sid}/reject", json={"scope": "legs"}
+        )
+        assert r.status_code == 409, r.text
+        async with scoped_session(app.state.session_factory, w.hid, None, household_wide=True) as s:
+            assert (await s.execute(select(TransferRejection))).scalars().all() == []
+    finally:
+        await w.sam_client.aclose()
+
+
 async def _offer(app: FastAPI, w: World, person: uuid.UUID, acct: str, tid: uuid.UUID) -> uuid.UUID:
     async with scoped_session(app.state.session_factory, w.hid, None, household_wide=True) as s:
         row = TransferLegOffer(

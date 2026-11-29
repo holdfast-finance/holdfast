@@ -63,6 +63,9 @@ async def reject_suggestion(
     queue: ArqPool,
     body: TransferRejectIn | None = None,
 ) -> Response:
+    """Record "not a transfer" for the pair or for each writable leg. 404 when the suggestion
+    is missing; 409 when the edge is already paired or linked, or a writable leg is already a
+    transfer (the rejection is checked under the legs' locks, 4.2)."""
     scope = body.scope if body else "pair"
     await _service(ctx, principal).reject_suggestion(suggestion_id, scope)
     await request_auto_refresh(ctx.factory, queue, principal.household_id)
