@@ -51,6 +51,8 @@ class JobRun(Base):
     __tablename__ = "job_run"
     __table_args__ = (
         UniqueConstraint("household_id", "job_name", "idempotency_key"),
+        # Target of the transfer tables' job_run_id FKs (0013).
+        UniqueConstraint("id", "household_id"),
         check_in("status", JOB_RUN_STATUSES),
         CheckConstraint(
             f"length(job_name) <= {JOB_NAME_MAX} AND job_name ~ '{JOB_NAME_PATTERN}'",

@@ -599,28 +599,26 @@ async def test_concurrent_edits_of_both_legs_never_deadlock(
 
 async def test_unmark_needs_both_legs_writable(factory: Factory, household: uuid.UUID) -> None:
     alex, sam = await _two_people(factory, household)
-    a_alex = await _account(factory, household, owner=alex)
-    a_sam = await _account(factory, household, owner=sam)
+    private = await _account(factory, household, owner=sam)
+    shared = await _account(factory, household, owner=sam, visibility="shared")
     out, inn = (
-        await _txn(factory, household, a_alex, "-10.00"),
-        await _txn(factory, household, a_sam, "10.00"),
+        await _txn(factory, household, private, "-10.00"),
+        await _txn(factory, household, shared, "10.00"),
     )
     async with scoped_session(factory, household, None, household_wide=True) as s:
         await LedgerWriter(s, household, user_id=USER).mark_transfer_pair(out, inn)
-    async with scoped_session(factory, household, sam) as s:
+    async with scoped_session(factory, household, alex) as s:
         svc = LedgerWriter(s, household, user_id=USER)
-        with pytest.raises(TransferPairError):
-            await svc.unmark_transfer(inn)  # Sam can write only his own leg
-        with pytest.raises(TransferPairError):
-            await svc.set_amount(inn, D("10.00"))
         with pytest.raises(TransactionNotFoundError):
-            await svc.unmark_transfer(out)  # Alex's private leg is invisible
+            await svc.unmark_transfer(inn)  # Alex sees Sam's shared leg but can't write it
+        with pytest.raises(TransactionNotFoundError):
+            await svc.unmark_transfer(out)  # Sam's private leg is invisible
     for t in (out, inn):
         assert (await _row(factory, household, t)).is_transfer is True
-    async with scoped_session(factory, household, alex) as s:
-        pass  # alex alone cannot dissolve it either
-        with pytest.raises(TransferPairError):
-            await LedgerWriter(s, household, user_id=USER).unmark_transfer(out)
+    async with scoped_session(factory, household, sam) as s:
+        await LedgerWriter(s, household, user_id=USER).unmark_transfer(out)
+    for t in (out, inn):
+        assert (await _row(factory, household, t)).is_transfer is False
 
 
 async def test_person_scoped_split_and_transfer_writes_follow_account_visibility(

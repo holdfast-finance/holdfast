@@ -11,13 +11,14 @@ import uuid
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.db_context import scoped_session
 from app.domain.ledger_rules import LedgerRuleError, SupersedeConflict
 from app.models import Transaction
 from app.services.ledger_service import (
     AutoCategorySource,
+    LedgerNotFoundError,
     LedgerWriter,
     TransactionNotFoundError,
 )
@@ -56,6 +57,18 @@ async def unsupersede(f: Factory, hid: uuid.UUID, old: uuid.UUID) -> None:
 async def pair(f: Factory, hid: uuid.UUID, a: uuid.UUID, b: uuid.UUID) -> uuid.UUID:
     async with scoped_session(f, hid, None, household_wide=True) as s:
         return await LedgerWriter(s, hid, user_id=USER).mark_transfer_pair(a, b)
+
+
+async def legacy_pair(f: Factory, hid: uuid.UUID, a: uuid.UUID, b: uuid.UUID) -> uuid.UUID:
+    """A pair across two owners. The writer refuses one now (ADR 0027); older rows may exist."""
+    group = uuid.uuid4()
+    async with scoped_session(f, hid, None, household_wide=True) as s:
+        await s.execute(
+            update(Transaction)
+            .where(Transaction.id.in_((a, b)))
+            .values(is_transfer=True, transfer_group_id=group)
+        )
+    return group
 
 
 async def single(f: Factory, hid: uuid.UUID, a: uuid.UUID) -> None:
@@ -628,7 +641,7 @@ async def test_a_person_session_supersedes_across_a_cross_owner_pair(
     alexs = await conn_account(factory, household, owner=alex)
     old = await import_row(factory, household, joint, "-30.00")
     partner = await put(factory, household, connector(alexs, "ext-p", "30.00"))
-    group = await pair(factory, household, old, partner)  # Sam can't see the partner leg
+    group = await legacy_pair(factory, household, old, partner)  # Sam can't see the partner leg
     new = await put(factory, household, connector(joint, "ext-1", "-30.00"))
     async with scoped_session(factory, household, sam) as s:
         await LedgerWriter(s, household, user_id=USER).supersede_transaction(old, new)
@@ -638,13 +651,14 @@ async def test_a_person_session_supersedes_across_a_cross_owner_pair(
         await LedgerWriter(s, household, user_id=USER).unsupersede_transaction(old)
     assert (await row(factory, household, old)).transfer_group_id == group
     assert (await row(factory, household, new)).transfer_group_id is None
-    # Removing a paired winner Sam can lock but whose partner she can't: delete goes through, the
-    # partner is left to the Phase 4 orphan trigger.
+    # Removing a paired winner Sam can lock but whose partner she can't: the orphan trigger
+    # refuses the delete rather than leave a partner she couldn't clear.
     other = await put(factory, household, connector(joint, "ext-2", "-9.00"))
     their = await put(factory, household, connector(alexs, "ext-q", "9.00"))
-    g2 = await pair(factory, household, other, their)
+    g2 = await legacy_pair(factory, household, other, their)
     async with scoped_session(factory, household, sam) as s:
-        assert await LedgerWriter(s, household, user_id=USER).remove_external(joint, "ext-2")
+        with pytest.raises(LedgerNotFoundError):
+            await LedgerWriter(s, household, user_id=USER).remove_external(joint, "ext-2")
     assert (await row(factory, household, their)).transfer_group_id == g2
 
 
