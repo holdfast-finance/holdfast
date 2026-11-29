@@ -52,6 +52,45 @@ def test_account_keeps_last_four_only(pre: str, number: str, post: str) -> None:
     assert out.replace(f"****{number[-4:]}", "").count(number[:-4]) == 0
 
 
+_SSN_WORDS = [
+    "ssn",
+    "SSN",
+    "Social Security",
+    "social security number",
+    "Tax ID",
+    "taxpayer id",
+    "TIN",
+    "itin",
+]
+
+
+@given(_WORDS, st.sampled_from(_SSN_WORDS), st.sampled_from(["", " ", ": ", " is "]), _routing)
+def test_bare_ssn_after_word_keeps_nothing(pre: str, word: str, gap: str, number: str) -> None:
+    out = redact(f"{pre} {word}{gap}{number} end")
+    assert "[SSN]" in out
+    assert not any(ch.isdigit() for ch in out)
+
+
+@given(
+    _WORDS,
+    st.lists(_digits(4), min_size=2, max_size=5).flatmap(
+        lambda g: st.just(g) if sum(map(len, g)) >= 8 else st.nothing()
+    ),
+    _WORDS,
+)
+def test_dotted_account_keeps_last_four(pre: str, groups: list[str], post: str) -> None:
+    out = redact(f"{pre} {'.'.join(groups)} {post}")
+    assert f"****{groups[-1]}" in out
+    assert out.replace(f"****{groups[-1]}", "").count(".".join(groups[:-1])) == 0
+    assert "." not in out.replace(" ", "")
+
+
+@given(_WORDS, _digits(4), _digits(2), _WORDS)
+def test_two_decimal_amount_unchanged(pre: str, whole: str, cents: str, post: str) -> None:
+    text = f"{pre} {whole}.{cents} {post}"
+    assert redact(text) == text
+
+
 @given(_WORDS, _routing, _WORDS)
 def test_routing_keeps_last_four_only(pre: str, number: str, post: str) -> None:
     out = redact(f"{pre} {number} {post}")
@@ -114,6 +153,9 @@ def test_known_forms() -> None:
     assert redact("ssn 123-45-6789 / 123 45 6789") == "ssn [SSN] / [SSN]"
     assert redact("card 4111 1111 1111 1111") == "card ****1111"
     assert redact("routing 021000021") == "routing ****0021"
+    assert redact("SSN: 123456789") == "SSN: [SSN]"
+    assert redact("acct 1234.5678.9012") == "acct ****9012"
+    assert redact("paid 1234.56 and 1,234.56") == "paid 1234.56 and 1,234.56"
     assert redact("mail a.b@example.com") == "mail [EMAIL]"
 
 
