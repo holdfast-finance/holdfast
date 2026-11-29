@@ -115,7 +115,8 @@ def test_recurring_guessed_foreign_keys(
 
         with pytest.raises(DBAPIError) as error, conn.begin_nested():
             _series(conn, a.id, b.accounts["joint"])
-        assert error.value.orig.sqlstate == "23503"
+        # RETURNING reads the row back, and the other household's account is not visible.
+        assert error.value.orig.sqlstate == "42501"
 
         for series, account, txn in (
             (sid, a.accounts["joint"], b.transactions["joint"]),

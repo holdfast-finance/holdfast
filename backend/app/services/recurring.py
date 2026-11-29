@@ -119,7 +119,7 @@ async def refresh_recurring(
     ):
         memberships[series_id].add(txn_id)
         if superseded_by is None and not pending:
-            live[series_id].append((txn_id, posted, is_transfer))
+            live[series_id] += [(txn_id, posted, is_transfer)]
 
     stored = [_stored(row, live[row.id]) for row in series.values()]
     plan = reconcile_series(stored, detected)
