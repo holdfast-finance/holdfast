@@ -251,7 +251,12 @@ async def test_reject_pair_versus_legs(app: FastAPI, owner: Owner) -> None:
         async with scoped_session(app.state.session_factory, w.hid, None, household_wide=True) as s:
             rows = (await s.execute(select(TransferRejection))).scalars().all()
         assert sorted(x.kind for x in rows) == ["leg", "leg", "pair"]
-        assert {x.transaction_id for x in rows if x.kind == "leg"} == {b_out, b_in}
+        assert {(x.transaction_id, x.other_id) for x in rows} == {
+            (a_out, a_in),
+            (b_out, None),
+            (b_in, None),
+        }
+        assert {x.rejected_by_person_id for x in rows} == {w.me}
         assert (await owner.client.get("/api/transfers/review")).json()["groups"] == []
         bad = await owner.client.post(
             f"/api/transfers/suggestions/{pair_sid}/reject", json={"scope": "both"}

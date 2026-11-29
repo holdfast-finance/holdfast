@@ -16,7 +16,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
-from typing import Any, TypeVar
+from typing import TypeVar
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -275,34 +275,37 @@ class TransferService:
             sug = await self._suggestion(s, suggestion_id)
             legs = await self._legs(s, [sug.outflow_id, sug.inflow_id])
             by = func.app_person_id()
+            values: list[tuple[str, uuid.UUID, uuid.UUID, uuid.UUID | None, uuid.UUID | None]]
             if scope == "pair":
-                values: list[dict[str, Any]] = [
-                    {
-                        "kind": "pair",
-                        "transaction_id": sug.outflow_id,
-                        "transaction_account_id": sug.outflow_account_id,
-                        "other_id": sug.inflow_id,
-                        "other_account_id": sug.inflow_account_id,
-                    }
+                values = [
+                    (
+                        "pair",
+                        sug.outflow_id,
+                        sug.outflow_account_id,
+                        sug.inflow_id,
+                        sug.inflow_account_id,
+                    )
                 ]
             else:
                 values = [
-                    {
-                        "kind": "leg",
-                        "transaction_id": leg.id,
-                        "transaction_account_id": leg.account_id,
-                        "other_id": None,
-                        "other_account_id": None,
-                    }
+                    ("leg", leg.id, leg.account_id, None, None)
                     for leg in legs.values()
                     if leg.writable
                 ]
             if not values:
                 raise ApiError("not_found", _NOT_FOUND)
-            for v in values:
+            for kind, transaction_id, account_id, other_id, other_account_id in values:
                 await s.execute(
                     pg_insert(TransferRejection)
-                    .values(household_id=self.principal.household_id, rejected_by_person_id=by, **v)
+                    .values(
+                        household_id=self.principal.household_id,
+                        rejected_by_person_id=by,
+                        kind=kind,
+                        transaction_id=transaction_id,
+                        transaction_account_id=account_id,
+                        other_id=other_id,
+                        other_account_id=other_account_id,
+                    )
                     .on_conflict_do_nothing()
                 )
 
