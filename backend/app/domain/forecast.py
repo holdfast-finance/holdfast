@@ -146,17 +146,21 @@ def _steps(anchor: date, cadence: Cadence) -> Iterator[date]:
 def project_occurrences(
     s: ScheduledSeries, origin: date, horizon_days: int
 ) -> tuple[Occurrence, ...]:
-    """Occurrences in (origin, origin + horizon]. A late series starts at origin + 1."""
+    """Occurrences in (origin, origin + horizon]. A late series's overdue one is on origin + 1."""
     if s.status == "possibly_cancelled" or horizon_days <= 0:
         return ()
     end = origin + timedelta(days=horizon_days)
-    anchor = origin + timedelta(days=1) if s.status == "late" else s.next_expected_date
+    first = origin + timedelta(days=1)
     found: list[Occurrence] = []
+    if s.status == "late" and first <= end:
+        found.append(Occurrence(first, s.typical_amount, s.series_id))
+    # Later occurrences keep the series schedule; origin + 1 is already taken when late.
+    floor = first if s.status == "late" else origin
     try:
-        for day in _steps(anchor, s.cadence):
+        for day in _steps(s.next_expected_date, s.cadence):
             if day > end:
                 break
-            if day > origin:
+            if day > floor:
                 found.append(Occurrence(day, s.typical_amount, s.series_id))
     except (ValueError, OverflowError):  # ran past the last representable date
         pass
