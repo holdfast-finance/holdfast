@@ -90,6 +90,8 @@ CONTRACT_TABLES = (
     *HOUSEHOLD_TABLES,
     *CONNECTOR_TABLES,
     *TRANSFER_TABLES,
+    "recurring_series",
+    "recurring_member",
     *IDENTITY_TABLES,
     *REFERENCE_TABLES,
     "audit_log",

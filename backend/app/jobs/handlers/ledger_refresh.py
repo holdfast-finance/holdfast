@@ -1,4 +1,4 @@
-"""Reconcile transfer links, pair the household ledger and refresh each person's review."""
+"""Reconcile transfers, refresh suggestions and store recurring schedules."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from app.jobs.registry import JobContext, JobPayload, RetryPolicy, job
 from app.models import AppUser, Transaction, TransferLegOffer, TransferLink, TransferRejection
 from app.services import audit
 from app.services.ledger_service import LedgerWriter
+from app.services.recurring import refresh_recurring
 from app.services.transfer_pairing import pair_transfers
 from app.services.transfer_suggestions import refresh_person_suggestions
 
@@ -29,6 +30,8 @@ _HISTORY_PAD = timedelta(days=2 * MAX_DAYS)
 )
 async def ledger_refresh(ctx: JobContext, payload: JobPayload) -> None:
     household_id = payload.household_id
+    if ctx.cpu_pool is None:
+        raise RuntimeError("ledger.refresh requires a recurring pool")
     async with ctx.factory() as session:
         people = (
             await session.scalars(
@@ -55,7 +58,7 @@ async def ledger_refresh(ctx: JobContext, payload: JobPayload) -> None:
         async with ctx.factory.for_person(person_id) as session:
             await refresh_person_suggestions(session, household_id, person_id, ctx.run_id)
 
-    # C5b adds step 3 here, using ctx.session to commit with the run's success mark.
+    await refresh_recurring(ctx.session, household_id, ctx.run_id, ctx.cpu_pool)
 
 
 async def _reconcile_links(

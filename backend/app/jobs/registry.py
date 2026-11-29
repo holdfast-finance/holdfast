@@ -52,6 +52,7 @@ from app.models._common import (
 
 if TYPE_CHECKING:
     from app.db import Base
+    from app.services.recurring_pool import RecurringPool
 
 HANDLERS_PACKAGE = "app.jobs.handlers"
 
@@ -244,6 +245,7 @@ class JobContext:
     requested_by: uuid.UUID | None
     session: AsyncSession
     factory: HouseholdSessions
+    cpu_pool: RecurringPool | None = None
 
 
 type Handler[P: JobPayload] = Callable[[JobContext, P], Awaitable[None]]
