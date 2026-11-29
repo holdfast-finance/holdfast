@@ -122,8 +122,8 @@ def test_recurring_guessed_foreign_keys(
             (sid, a.accounts["joint"], b.transactions["joint"], "23503"),
             (sid, a.accounts["joint"], a.transactions["shared"], "23503"),
             (other_series, a.accounts["joint"], a.transactions["joint"], "23503"),
-            # The other household's account is not writable, so the policy refuses it first.
-            (other_series, b.accounts["joint"], b.transactions["joint"], "42501"),
+            # The insert policy only checks the household and wide access; the FK refuses.
+            (other_series, b.accounts["joint"], b.transactions["joint"], "23503"),
         ):
             with pytest.raises(DBAPIError) as error, conn.begin_nested():
                 _member(conn, a.id, account, series, txn)
