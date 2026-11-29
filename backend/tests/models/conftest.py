@@ -92,6 +92,7 @@ CONTRACT_TABLES = (
     *TRANSFER_TABLES,
     "recurring_series",
     "recurring_member",
+    "budget_line_amount",
     *IDENTITY_TABLES,
     *REFERENCE_TABLES,
     "audit_log",
@@ -333,10 +334,10 @@ def seed_household(engine: Engine, label: str) -> Seed:
             amount=Decimal("-100.00"),
         )
         _insert(c, "liability", **h, **a, kind="credit", apr=Decimal("19.9900"))
-        budget = _insert(c, "budget", **h, name="Monthly", start_date=date(2026, 1, 1))
-        line = _insert(
-            c, "budget_line", **h, budget_id=budget, category_id=cat, amount=Decimal("500.00")
+        budget = _insert(
+            c, "budget", **h, name="Monthly", currency="USD", start_date=date(2026, 1, 1)
         )
+        line = _insert(c, "budget_line", **h, budget_id=budget, category_id=cat)
         report = _insert(
             c, "credit_report", **h, person_id=p1, bureau="equifax", pulled_on=date(2026, 1, 2)
         )

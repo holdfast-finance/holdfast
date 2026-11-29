@@ -257,7 +257,6 @@ BAD_VALUES: list[tuple[str, str, Any]] = [
     ("liability", "min_payment", Decimal("-25.00")),
     ("liability", "original_principal", Decimal("-1.00")),
     ("balance_snapshot", "limit_amt", Decimal("-500.00")),
-    ("budget_line", "amount", Decimal("-1.00")),
     ("budget_line", "alert_pct", Decimal("1.5000")),
     ("budget_line", "alert_pct", Decimal("-0.1000")),
     ("tradeline", "credit_limit", Decimal("-1.00")),

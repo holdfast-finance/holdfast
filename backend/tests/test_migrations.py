@@ -39,7 +39,7 @@ def _extensions(database_url: str) -> set[str]:
 
 def test_single_head() -> None:
     script = ScriptDirectory.from_config(Config(str(BACKEND / "alembic.ini")))
-    assert script.get_heads() == ["0014_recurring_series"]
+    assert script.get_heads() == ["0015_budgets_v2"]
 
 
 @pytest.mark.services
@@ -163,6 +163,9 @@ def test_category_migration_over_data(migrations_database_url: str) -> None:
                     )
                 )
 
+        # 0015 refuses to downgrade over budget rows, so the 0008 guard is exercised at 0014.
+        command.downgrade(cfg, "0014_recurring_series")
+
         # System assignments on shared and private accounts, a user-cleared assignment, and a
         # transaction on the household's own category.
         with engine.begin() as c:
@@ -219,7 +222,7 @@ def test_category_migration_over_data(migrations_database_url: str) -> None:
                 ),
                 {"h": hid},
             ).scalar_one()
-            line = c.execute(
+            c.execute(
                 text(
                     "INSERT INTO budget_line (household_id, budget_id, category_id, amount)"
                     " VALUES (:h, :b, :c, 10) RETURNING id"
@@ -233,7 +236,7 @@ def test_category_migration_over_data(migrations_database_url: str) -> None:
         assert total() == (n + 3, n)
         with engine.begin() as c:
             ctx(c, hid)
-            c.execute(text("DELETE FROM budget_line WHERE id = :i"), {"i": line})
+            c.execute(text("DELETE FROM budget WHERE id = :i"), {"i": budget})  # and its line
 
         command.downgrade(cfg, "0007_transaction_live_index")
         with engine.begin() as c:

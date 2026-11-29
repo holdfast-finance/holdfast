@@ -42,7 +42,7 @@ NUMERIC_COLUMNS: dict[tuple[str, str], str] = {
     ("liability", "min_payment"): "money",
     ("liability", "statement_balance"): "money",
     ("liability", "original_principal"): "money",
-    ("budget_line", "amount"): "money",
+    ("budget_line_amount", "amount"): "money",
     ("budget_line", "alert_pct"): "ratio",
     ("tradeline", "credit_limit"): "money",
     ("tradeline", "balance"): "money",
