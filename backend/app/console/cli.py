@@ -42,10 +42,10 @@ INSTALL_HINT = (
 )
 PLAIN_COMMANDS = (
     "holdfast-console health",
-    "holdfast-console accounts --json",
-    "holdfast-console transactions --json",
-    "holdfast-console connections --json",
-    "holdfast-console imports --json",
+    "holdfast-console --json accounts",
+    "holdfast-console --json transactions",
+    "holdfast-console --json connections",
+    "holdfast-console --json imports",
     "holdfast-console doctor",
 )
 

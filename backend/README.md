@@ -30,10 +30,11 @@ Normally you run all of this through `make up` / `./scripts/dev.ps1 up` from the
 
 `app.console` is a read-only HTTP client ([ADR 0044](../docs/adr/0044-finance-console.md)).
 Textual is in the dev group and the `tui` extra, not in the API image.
+Pictures, keys, and the session file are in the [repository README](../README.md#terminal).
 
 ```sh
 uv run python -m app.console
-uv run python -m app.console accounts --json
+uv run python -m app.console --json accounts
 ```
 
 ## Checks

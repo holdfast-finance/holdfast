@@ -78,3 +78,25 @@ def test_import_contracts_keep_the_console_at_the_edge() -> None:
     assert "app.services" in forbidden
     assert "app.api" in forbidden
     assert "app.jobs" in forbidden
+
+
+def test_readme_embeds_the_console_pictures() -> None:
+    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    assert "## Where things are kept" in readme or "### Where things are kept" in readme
+    assert "Ctrl-T" in readme
+    pictures = (
+        "docs/assets/console-dashboard.svg",
+        "docs/assets/console-dashboard-light.svg",
+        "docs/assets/console-accounts.svg",
+        "docs/assets/console-transactions.svg",
+        "docs/assets/console-connections.svg",
+        "docs/assets/console-imports.svg",
+        "docs/assets/console-cli.svg",
+    )
+    for relative in pictures:
+        assert f"]({relative})" in readme
+        picture = (REPO / relative).read_text(encoding="utf-8").lower()
+        assert "cdnjs" not in picture
+        assert "hf_session" not in picture
+        assert "screenshot-cookie" not in picture
+        assert "example.test" not in picture
