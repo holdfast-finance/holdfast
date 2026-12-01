@@ -53,7 +53,11 @@ dev = [
     "reportlab>=5.1.0",
     "pdfplumber>=0.11.10",
     "types-pyyaml>=6.0",
+    "textual>=8.2.8,<9",
 ]
+
+[project.optional-dependencies]
+tui = ["textual>=8.2.8,<9"]
 
 [project.urls]
 Homepage = "https://github.com/holdfast-finance/holdfast"
@@ -195,6 +199,7 @@ source_modules = [
     "app.agent",
     "app.api",
     "app.config",
+    "app.console",
     "app.db",
     "app.db_context",
     "app.domain",
@@ -225,3 +230,24 @@ name = "Job handlers never import the runner (no household-wide enqueue, no clai
 type = "forbidden"
 source_modules = ["app.jobs.handlers"]
 forbidden_modules = ["app.jobs.runner"]
+
+[[tool.importlinter.contracts]]
+name = "The finance console is an HTTP client, not part of the server"
+type = "forbidden"
+source_modules = ["app.console"]
+forbidden_modules = [
+    "app.api",
+    "app.config",
+    "app.db",
+    "app.db_context",
+    "app.domain",
+    "app.importers",
+    "app.integrations",
+    "app.jobs",
+    "app.models",
+    "app.schemas",
+    "app.security",
+    "app.services",
+    "app.tax",
+    "app.worker",
+]

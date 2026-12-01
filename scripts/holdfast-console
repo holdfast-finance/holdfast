@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Read-only terminal client for a local Holdfast server. See ADR 0044.
+# Windows: cd backend; uv run python -m app.console
+set -euo pipefail
+root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+cd "$root/backend"
+exec uv run python -m app.console "$@"
