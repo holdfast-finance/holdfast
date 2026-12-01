@@ -26,6 +26,16 @@ uv run alembic upgrade head                                         # migrations
 
 Normally you run all of this through `make up` / `./scripts/dev.ps1 up` from the repo root.
 
+## Console
+
+`app.console` is a read-only HTTP client ([ADR 0044](../docs/adr/0044-finance-console.md)).
+Textual is in the dev group and the `tui` extra, not in the API image.
+
+```sh
+uv run python -m app.console
+uv run python -m app.console accounts --json
+```
+
 ## Checks
 
 ```sh

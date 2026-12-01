@@ -33,6 +33,23 @@ checksums and limits are in the [release notes](docs/releases/v0.0.0-alpha.md).
 
 Private access over Tailscale and PWA install are planned, not shipped.
 
+## Terminal
+
+`holdfast-console` reads a local Holdfast server from the shell. Plain commands
+(`health`, `accounts --json`, `doctor`) work without a terminal window. In an
+interactive terminal the same reads open as a window. The console does not start
+Plaid, an import, or a ledger write.
+
+```sh
+make console
+# or: scripts/holdfast-console
+# Windows: cd backend; uv run python -m app.console
+```
+
+Sign in with `holdfast-console auth login`. The session cookie stays in
+`$XDG_STATE_HOME/holdfast/console/`, mode 0600. See
+[ADR 0044](docs/adr/0044-finance-console.md).
+
 ## Docs
 
 - [PLAN.md](PLAN.md): full build spec
