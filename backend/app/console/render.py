@@ -14,7 +14,7 @@ from app.console.engine import (
     ImportRun,
     Snapshot,
     Timestamp,
-    Transaction,
+    TransactionRow,
     currencies,
     direction_word,
     format_ago,
@@ -233,7 +233,7 @@ def account_row(account: Account, palette: Palette) -> Text:
     return text
 
 
-def transaction_row(row: Transaction, account_name: str, palette: Palette) -> Text:
+def transaction_row(row: TransactionRow, account_name: str, palette: Palette) -> Text:
     text = _line()
     text.append(row.posted_date, style=palette.muted)
     text.append("  ", style=palette.track)
@@ -301,7 +301,7 @@ def account_detail(account: Account) -> str:
     return "\n".join(lines)
 
 
-def transaction_detail(row: Transaction, account_name: str) -> str:
+def transaction_detail(row: TransactionRow, account_name: str) -> str:
     return "\n".join(
         [
             row.description,

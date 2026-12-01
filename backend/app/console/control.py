@@ -7,6 +7,7 @@ Plaid, an import, or a ledger change.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -51,6 +52,15 @@ _PASSWORD_MAX = 1024
 _CODE_MAX = 64
 
 
+def _is_loopback(hostname: str) -> bool:
+    if hostname == "localhost" or hostname.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(hostname).is_loopback
+    except ValueError:
+        return False
+
+
 def normalise_url(value: str) -> str:
     parts = urlsplit(value.strip())
     if parts.scheme not in {"http", "https"} or not parts.hostname:
@@ -59,8 +69,19 @@ def normalise_url(value: str) -> str:
         raise ControlError("The server URL must not contain a username or password.")
     if parts.query or parts.fragment:
         raise ControlError("The server URL must not contain a query or a fragment.")
+    if parts.scheme == "http" and not _is_loopback(parts.hostname):
+        raise ControlError(
+            "Plain http:// is only allowed for this machine (localhost). "
+            "Use https:// so the password and session cookie are not sent in the clear."
+        )
+    try:
+        port_number = parts.port
+    except ValueError:
+        raise ControlError(
+            "The server URL has a port that is not a number from 1 to 65535."
+        ) from None
     host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
-    port = f":{parts.port}" if parts.port else ""
+    port = f":{port_number}" if port_number else ""
     path = parts.path.rstrip("/")
     return f"{parts.scheme}://{host}{port}{path}"
 

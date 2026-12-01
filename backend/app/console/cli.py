@@ -24,7 +24,7 @@ from app.console.engine import (
     Connection,
     ImportRun,
     Snapshot,
-    Transaction,
+    TransactionRow,
     currencies,
     direction_word,
     format_money,
@@ -89,7 +89,7 @@ def _account_json(account: Account) -> dict[str, object]:
     }
 
 
-def _transaction_json(row: Transaction) -> dict[str, object]:
+def _transaction_json(row: TransactionRow) -> dict[str, object]:
     return {
         "account_id": row.account_id,
         "amount": row.amount,

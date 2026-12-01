@@ -160,7 +160,7 @@ class AccountsView:
 
 
 @dataclass(frozen=True)
-class Transaction:
+class TransactionRow:
     id: str
     account_id: str
     posted_date: str
@@ -174,7 +174,7 @@ class Transaction:
 
 @dataclass(frozen=True)
 class TransactionsView:
-    items: tuple[Transaction, ...]
+    items: tuple[TransactionRow, ...]
     error: str | None
     truncated: bool
 
@@ -355,12 +355,12 @@ def parse_accounts(payload: object) -> AccountsView:
     return AccountsView(items, None, truncated)
 
 
-def parse_transaction(payload: object) -> Transaction:
+def parse_transaction(payload: object) -> TransactionRow:
     obj = _mapping(payload, "transaction")
     posted = _text(obj, "posted_date")
     if not _DATE.fullmatch(posted):
         raise ValueError("posted_date")
-    return Transaction(
+    return TransactionRow(
         id=_text(obj, "id"),
         account_id=_text(obj, "account_id"),
         posted_date=posted,
