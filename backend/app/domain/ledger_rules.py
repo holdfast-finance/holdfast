@@ -41,6 +41,10 @@ class TransferPairError(LedgerRuleError):
     pass
 
 
+class SupersedeConflict(LedgerRuleError):
+    """A replacement would overwrite an independent transfer decision."""
+
+
 def validate_amount(amount: Decimal) -> Decimal:
     """Return ``amount`` if it is a storable money value, else raise ``InvalidAmountError``."""
     if not isinstance(amount, Decimal):

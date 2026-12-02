@@ -1,8 +1,8 @@
 """The one writer of ledger money fields (ADR 0011, PLAN 20 money review).
 
 ``LedgerWriter`` is the only code allowed to create a ``Transaction`` or ``TransactionSplit``, or
-to set a transaction's ``amount``, ``category_id``/``category_source``, ``is_transfer`` or
-``transfer_group_id``. ``tests/test_ledger_single_writer.py`` is a lint over ``app/`` that fails
+to set a transaction's ``amount``, ``category_id``/``category_source``, ``is_transfer``,
+``transfer_group_id`` or ``superseded_by_id``. ``tests/test_ledger_single_writer.py`` fails
 the build if any other module does; the real guarantee is RLS plus the database triggers. Reads
 live in ``app.services.ledger``.
 
@@ -30,12 +30,12 @@ from __future__ import annotations
 import enum
 import uuid
 from collections.abc import Awaitable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 from typing import TypeVar
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -43,17 +43,20 @@ from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.db_context import is_household_wide
-from app.domain.category_precedence import can_replace_category
+from app.domain.category_precedence import SOURCE_RANK, can_replace_category
+from app.domain.connector import ConnectorBalance
 from app.domain.ledger_rules import (
     LedgerRuleError,
+    SupersedeConflict,
     TransferLeg,
     TransferPairError,
     validate_amount,
     validate_splits,
     validate_transfer_pair,
 )
-from app.models import Account, Category, Transaction, TransactionSplit
-from app.models._common import TRANSACTION_SOURCES
+from app.models import Account, BalanceSnapshot, BankConnection, Category, Transaction
+from app.models import TransactionSplit
+from app.models._common import BANK_PROVIDERS, TRANSACTION_SOURCES
 from app.security.client_ip import IPAddress
 from app.services import audit
 
@@ -61,7 +64,6 @@ T = TypeVar("T")
 
 RLS_DENIED = "42501"
 RETRYABLE_SQLSTATES = frozenset({"40001", "40P01", "55P03"})
-LOCK_ATTEMPTS = 3
 
 
 class LedgerNotFoundError(LedgerRuleError):
@@ -119,6 +121,20 @@ class NewTransaction:
 
 
 @dataclass(frozen=True)
+class UpsertOutcome:
+    transaction_id: uuid.UUID
+    inserted: bool = False
+    updated: bool = False
+    splits_cleared: bool = False
+
+
+class SnapshotUpsertOutcome(enum.StrEnum):
+    WRITTEN = "written"
+    UNCHANGED = "unchanged"
+    SKIPPED_MANUAL = "skipped_manual"
+
+
+@dataclass(frozen=True)
 class SplitInput:
     amount: Decimal
     category_id: uuid.UUID | None = None
@@ -157,6 +173,7 @@ class LedgerWriter:
         self._household_id: uuid.UUID = bound
         self._user_id = user_id
         self._ip = ip
+        self.splits_kept_on_old = 0
 
     # ------------------------------------------------------------------ insert
 
@@ -209,6 +226,221 @@ class LedgerWriter:
             self._s.execute(stmt.returning(Transaction.id)), AccountNotFoundError
         )
         return result.scalar_one_or_none()
+
+    # --------------------------------------------------------------- connector sync
+
+    async def upsert_external(self, new: NewTransaction) -> UpsertOutcome:
+        """Insert or refresh a connector row by its account and external id."""
+        external_id = self._check_external(new)
+        await self._require_writable_account(new.account_id, lock=True)
+        ids = await self._external_ids(new.account_id, [external_id])
+        tid = ids.get(external_id)
+        if tid is None:
+            return UpsertOutcome(await self._insert_external(new), inserted=True)
+        rows = await self._lock_group([tid])
+        return await self._update_external(rows[tid], new, rows)
+
+    async def post_pending(self, pending_external_id: str, posted: NewTransaction) -> uuid.UUID:
+        """Post a replacement before processing the batch's removal of its pending id."""
+        external_id = self._check_external(posted)
+        if (
+            posted.is_pending
+            or not pending_external_id
+            or pending_external_id == external_id
+            or posted.pending_external_id not in (None, pending_external_id)
+        ):
+            raise LedgerRuleError("invalid pending replacement")
+        await self._require_writable_account(posted.account_id, lock=True)
+        ids = await self._external_ids(posted.account_id, [pending_external_id, external_id])
+        rows = await self._lock_group(list(ids.values()))
+        pending_id, posted_id = ids.get(pending_external_id), ids.get(external_id)
+        pending = rows[pending_id] if pending_id is not None else None
+        winner = rows[posted_id] if posted_id is not None else None
+        if winner is not None and winner.is_pending:
+            raise LedgerRuleError("invalid pending replacement")
+        partner = None
+        if pending is not None:
+            self._require_live(pending)
+            if (
+                not pending.is_pending
+                or pending.source != posted.source
+                or await self._loser_id(pending.id) is not None
+            ):
+                raise LedgerRuleError("invalid pending replacement")
+            if pending.transfer_group_id is not None:
+                partner = self._partner(pending, rows)
+
+        # Keep the provider link even if the caller supplied it only as the first argument.
+        posted = replace(posted, pending_external_id=pending_external_id)
+        if winner is None:
+            posted_id = await self._insert_external(posted)
+            if pending is not None:
+                result = await self._db(
+                    self._s.execute(select(Transaction).where(Transaction.id == posted_id)),
+                    TransactionNotFoundError,
+                )
+                winner = result.scalar_one()
+        else:
+            await self._update_external(winner, posted, rows)
+        if pending is not None and winner is not None:
+            self._carry_category(pending, winner)
+            if not winner.notes:
+                winner.notes = pending.notes
+            if pending.amount == winner.amount and not await self._has_splits(winner.id):
+                await self._move_splits(pending, winner)
+            if partner is not None:
+                self._clear_transfer(partner)
+            await self._delete_transaction(pending)
+        assert posted_id is not None
+        return posted_id
+
+    async def remove_external(self, account_id: uuid.UUID, external_id: str) -> bool:
+        """Delete a connector row, restoring its superseded import first if it has one."""
+        await self._require_writable_account(account_id, lock=True)
+        tid = (await self._external_ids(account_id, [external_id])).get(external_id)
+        if tid is None:
+            return False
+        loser_id = await self._loser_id(tid)
+        rows = await self._lock_group([tid] if loser_id is None else [tid, loser_id])
+        if await self._loser_id(tid) != loser_id:
+            raise LedgerRetryableError("supersession changed while locking; retry the unit of work")
+        txn = rows[tid]
+        self._require_live(txn)
+        if txn.source not in BANK_PROVIDERS:
+            raise LedgerRuleError("external transaction source is not a connector")
+        if loser_id is not None:
+            await self.unsupersede_transaction(loser_id)
+        elif txn.transfer_group_id is not None:
+            self._clear_transfer(self._partner(txn, rows))
+        await self._delete_transaction(txn)
+        return True
+
+    async def upsert_balance_snapshot(
+        self, account_id: uuid.UUID, bank_connection_id: uuid.UUID, balance: ConnectorBalance
+    ) -> SnapshotUpsertOutcome:
+        """Write a daily connector balance and report manual-date skips separately from replay."""
+        account = await self._require_writable_account(account_id, lock=True)
+        if account.bank_connection_id != bank_connection_id:
+            raise AccountNotFoundError("account not found")
+        stmt = pg_insert(BalanceSnapshot).values(
+            account_id=account_id,
+            as_of_date=balance.as_of,
+            household_id=self._household_id,
+            bank_connection_id=bank_connection_id,
+            current=balance.current,
+            available=balance.available,
+            limit_amt=balance.limit,
+        )
+        changed = await self._db(
+            self._s.execute(
+                stmt.on_conflict_do_update(
+                    index_elements=[BalanceSnapshot.account_id, BalanceSnapshot.as_of_date],
+                    set_={
+                        "bank_connection_id": stmt.excluded.bank_connection_id,
+                        "current": stmt.excluded.current,
+                        "available": stmt.excluded.available,
+                        "limit_amt": stmt.excluded.limit_amt,
+                    },
+                    where=BalanceSnapshot.bank_connection_id.is_not(None)
+                    & or_(
+                        BalanceSnapshot.bank_connection_id.is_distinct_from(bank_connection_id),
+                        BalanceSnapshot.current.is_distinct_from(balance.current),
+                        BalanceSnapshot.available.is_distinct_from(balance.available),
+                        BalanceSnapshot.limit_amt.is_distinct_from(balance.limit),
+                    ),
+                ).returning(BalanceSnapshot.account_id)
+            ),
+            AccountNotFoundError,
+        )
+        if changed.scalar_one_or_none() is not None:
+            return SnapshotUpsertOutcome.WRITTEN
+        provenance = await self._db(
+            self._s.execute(
+                select(BalanceSnapshot.bank_connection_id).where(
+                    BalanceSnapshot.account_id == account_id,
+                    BalanceSnapshot.as_of_date == balance.as_of,
+                )
+            ),
+            AccountNotFoundError,
+        )
+        if provenance.scalar_one() is None:
+            return SnapshotUpsertOutcome.SKIPPED_MANUAL
+        return SnapshotUpsertOutcome.UNCHANGED
+
+    # ---------------------------------------------------------------- supersession
+
+    async def supersede_transaction(self, old_id: uuid.UUID, new_id: uuid.UUID) -> None:
+        """Replace a posted import with a production connector row on the same account."""
+        rows = await self._lock_group([old_id, new_id])
+        old, new = rows[old_id], rows[new_id]
+        if old.account_id != new.account_id:
+            raise LedgerRuleError("supersession requires the same account")
+        if old.source != "import" or new.source not in BANK_PROVIDERS:
+            raise LedgerRuleError("supersession requires an import and a connector transaction")
+        account = await self._require_writable_account(old.account_id)
+        connection = await self._db(
+            self._s.execute(
+                select(BankConnection.env).where(
+                    BankConnection.id == account.bank_connection_id,
+                    BankConnection.provider == new.source,
+                )
+            ),
+            TransactionNotFoundError,
+        )
+        if connection.scalar_one_or_none() != "production":
+            raise LedgerRuleError("supersession requires a production connection")
+        for txn in (old, new):
+            self._require_live(txn)
+            if txn.is_pending or await self._loser_id(txn.id) is not None:
+                raise LedgerRuleError("supersession requires posted, unlinked transactions")
+        if old.amount != new.amount:
+            raise LedgerRuleError("supersede_amount_mismatch")
+        same_group = old.transfer_group_id is not None and (
+            old.transfer_group_id == new.transfer_group_id
+        )
+        if new.is_transfer and not same_group:
+            raise SupersedeConflict("supersede_transfer_conflict")
+        if not same_group:
+            await self._check_transfer_move(old, new, rows)
+        old_has_splits = await self._has_splits(old.id)
+        keep_splits = old_has_splits and await self._has_splits(new.id)
+
+        self._carry_category(old, new)
+        if old_has_splits and not keep_splits:
+            await self._move_splits(old, new)
+        if old.is_transfer and not same_group:
+            await self._move_transfer(old, new)
+        self._carry_corrections(old, new)
+        await self._flush()
+        # Phase 4 repoints derived rows in the same statement as this change.
+        old.superseded_by_id = new.id
+        await self._flush()
+        self.splits_kept_on_old += int(keep_splits)
+
+    async def unsupersede_transaction(self, old_id: uuid.UUID) -> None:
+        """Restore a replaced import and carry back the winner's corrections."""
+        winner_id = await self._winner_id(old_id)
+        if winner_id is None:
+            raise LedgerRuleError("transaction is not superseded")
+        rows = await self._lock_group([old_id, winner_id])
+        old, winner = rows[old_id], rows[winner_id]
+        if old.superseded_by_id != winner_id:
+            raise LedgerRetryableError("supersession changed while locking; retry the unit of work")
+        self._require_live(winner)
+        move_splits = not await self._has_splits(old.id) and await self._has_splits(winner.id)
+        if move_splits and old.amount != winner.amount:
+            raise LedgerRuleError("supersede_amount_mismatch")
+        await self._check_transfer_move(winner, old, rows)
+
+        old.superseded_by_id = None
+        await self._flush()
+        if move_splits:
+            await self._move_splits(winner, old)
+        if winner.is_transfer:
+            await self._move_transfer(winner, old)
+        self._carry_corrections(winner, old)
+        self._carry_category(winner, old)
+        await self._flush()
 
     # ---------------------------------------------------------------- category
 
@@ -441,49 +673,228 @@ class LedgerWriter:
         if txn.superseded_by_id is not None:
             raise SupersededTransactionError("a superseded transaction cannot be changed")
 
-    async def _lock_group(self, ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, Transaction]:
-        """Lock the requested rows and every visible leg of their transfer groups, in id order.
+    @staticmethod
+    def _writable_account() -> ColumnElement[bool]:
+        # Check against the session's transaction-local context, not an acting audit user.
+        return or_(
+            Account.owner_person_id.is_(None),
+            Account.owner_person_id == func.app_person_id(),
+            func.app_household_wide(),
+        )
 
-        The group ids are read unlocked, so after locking they are re-read: if a row joined or
-        left a group meanwhile, lock again (bounded), else ask the caller to retry.
+    async def _require_writable_account(self, account_id: uuid.UUID, *, lock: bool = False) -> Account:
+        stmt = (
+            select(Account)
+            .where(Account.id == account_id, self._writable_account())
+            .execution_options(populate_existing=True)
+        )
+        if lock:
+            # Serialize connector changes even when the external id does not exist yet. Leave
+            # foreign key key-share locks available to concurrent ledger inserts.
+            stmt = stmt.with_for_update(key_share=True)
+        account = (await self._db(self._s.execute(stmt), AccountNotFoundError)).scalar_one_or_none()
+        if account is None:
+            raise AccountNotFoundError("account not found")
+        return account
+
+    async def _lock_group(self, ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, Transaction]:
+        """Lock the requested rows and writable group legs in one id-ordered acquisition.
+
+        If a row joined a group after discovery, restart the unit of work to avoid acquiring
+        additional locks out of order.
         """
         wanted = set(ids)
-        for _ in range(LOCK_ATTEMPTS):
-            seen = (
+        if not wanted:
+            return {}
+        writable = Transaction.account_id.in_(select(Account.id).where(self._writable_account()))
+        seen = (
+            await self._db(
+                self._s.execute(
+                    select(Transaction.transfer_group_id).where(Transaction.id.in_(wanted), writable)
+                ),
+                TransactionNotFoundError,
+            )
+        ).scalars()
+        groups = {g for g in seen if g is not None}
+        cond: ColumnElement[bool] = Transaction.id.in_(wanted)
+        if groups:
+            cond = cond | Transaction.transfer_group_id.in_(groups)
+        locked = (
+            (
                 await self._db(
                     self._s.execute(
-                        select(Transaction.transfer_group_id).where(Transaction.id.in_(wanted))
+                        select(Transaction)
+                        .where(cond, writable)
+                        .order_by(Transaction.id)
+                        .with_for_update()
+                        .execution_options(populate_existing=True)
                     ),
                     TransactionNotFoundError,
                 )
-            ).scalars()
-            groups = {g for g in seen if g is not None}
-            cond: ColumnElement[bool] = Transaction.id.in_(wanted)
-            if groups:
-                cond = cond | Transaction.transfer_group_id.in_(groups)
-            locked = (
-                (
-                    await self._db(
-                        self._s.execute(
-                            select(Transaction)
-                            .where(cond)
-                            .order_by(Transaction.id)
-                            .with_for_update()
-                            .execution_options(populate_existing=True)
-                        ),
-                        TransactionNotFoundError,
-                    )
-                )
-                .scalars()
-                .all()
             )
-            by_id = {r.id: r for r in locked}
-            if any(i not in by_id for i in wanted):
-                raise TransactionNotFoundError("transaction not found")
-            # A row that joined a group after the unlocked read needs that group locked too.
-            if {by_id[i].transfer_group_id for i in wanted} - {None} <= groups:
-                return by_id
-        raise LedgerRetryableError("transfer group changed while locking; retry the unit of work")
+            .scalars()
+            .all()
+        )
+        by_id = {r.id: r for r in locked}
+        if not wanted <= by_id.keys():
+            raise TransactionNotFoundError("transaction not found")
+        if {by_id[i].transfer_group_id for i in wanted} - {None} - groups:
+            raise LedgerRetryableError("transfer group changed while locking; retry the unit of work")
+        return by_id
+
+    async def _external_ids(
+        self, account_id: uuid.UUID, external_ids: Sequence[str]
+    ) -> dict[str, uuid.UUID]:
+        result = await self._db(
+            self._s.execute(
+                select(Transaction.external_id, Transaction.id).where(
+                    Transaction.account_id == account_id, Transaction.external_id.in_(external_ids)
+                )
+            ),
+            TransactionNotFoundError,
+        )
+        return {external_id: tid for external_id, tid in result.tuples() if external_id is not None}
+
+    @staticmethod
+    def _check_external(new: NewTransaction) -> str:
+        validate_amount(new.amount)
+        if (
+            not new.external_id
+            or new.source not in BANK_PROVIDERS
+            or new.import_fingerprint is not None
+            or new.import_run_id is not None
+        ):
+            raise LedgerRuleError("external transaction requires a connector source and external id")
+        return new.external_id
+
+    async def _insert_external(self, new: NewTransaction) -> uuid.UUID:
+        tid = await self.insert_transaction(new, skip_duplicates=True)
+        if tid is None:
+            raise LedgerRetryableError("external transaction changed; retry the unit of work")
+        return tid
+
+    async def _update_external(
+        self, txn: Transaction, new: NewTransaction, rows: dict[uuid.UUID, Transaction]
+    ) -> UpsertOutcome:
+        self._require_live(txn)
+        if txn.source != new.source:
+            raise LedgerRuleError("external transaction source changed")
+        if new.is_pending and await self._loser_id(txn.id) is not None:
+            raise LedgerRuleError("a supersession winner must stay posted")
+        try:
+            category_source = (
+                None if new.category_source is None else AutoCategorySource(new.category_source)
+            )
+        except ValueError:
+            raise LedgerRuleError("unknown category source") from None
+        if new.category_id is not None:
+            await self._require_category(new.category_id)
+        amount_changed = txn.amount != new.amount
+        clear_splits = amount_changed and await self._has_splits(txn.id)
+        if amount_changed and txn.transfer_group_id is not None:
+            self._clear_transfer(self._partner(txn, rows))
+            self._clear_transfer(txn)
+        if clear_splits:
+            await self._db(
+                self._s.execute(delete(TransactionSplit).where(TransactionSplit.transaction_id == txn.id)),
+                TransactionNotFoundError,
+            )
+        txn.amount = new.amount
+        txn.posted_date = new.posted_date
+        txn.authorized_date = new.authorized_date
+        txn.description_raw = new.description_raw
+        txn.merchant_name = new.merchant_name
+        txn.plaid_pfc_primary = new.plaid_pfc_primary
+        txn.plaid_pfc_detailed = new.plaid_pfc_detailed
+        txn.is_pending = new.is_pending
+        txn.pending_external_id = new.pending_external_id
+        if (
+            category_source is not None
+            and txn.category_source not in ("user", "rule")
+            and can_replace_category(txn.category_source, category_source)
+        ):
+            txn.category_id = new.category_id
+            txn.category_source = category_source.value
+        changed = self._s.is_modified(txn, include_collections=False) or amount_changed
+        await self._flush()
+        return UpsertOutcome(txn.id, updated=changed, splits_cleared=clear_splits)
+
+    async def _delete_transaction(self, txn: Transaction) -> None:
+        await self._db(self._s.delete(txn), TransactionNotFoundError)
+        await self._flush()
+
+    async def _winner_id(self, old_id: uuid.UUID) -> uuid.UUID | None:
+        result = await self._db(
+            self._s.execute(
+                select(Transaction.superseded_by_id)
+                .join(Account, Account.id == Transaction.account_id)
+                .where(Transaction.id == old_id, self._writable_account())
+            ),
+            TransactionNotFoundError,
+        )
+        row = result.one_or_none()
+        if row is None:
+            raise TransactionNotFoundError("transaction not found")
+        return row.superseded_by_id
+
+    async def _loser_id(self, winner_id: uuid.UUID) -> uuid.UUID | None:
+        result = await self._db(
+            self._s.execute(
+                select(Transaction.id).where(Transaction.superseded_by_id == winner_id)
+            ),
+            TransactionNotFoundError,
+        )
+        return result.scalar_one_or_none()
+
+    @staticmethod
+    def _carry_category(source: Transaction, target: Transaction) -> None:
+        if SOURCE_RANK.get(source.category_source or "", 0) > SOURCE_RANK.get(
+            target.category_source or "", 0
+        ):
+            target.category_id = source.category_id
+            target.category_source = source.category_source
+
+    @staticmethod
+    def _carry_corrections(source: Transaction, target: Transaction) -> None:
+        target.is_tax_relevant = target.is_tax_relevant or source.is_tax_relevant
+        target.tax_tag = target.tax_tag or source.tax_tag
+        target.receipt_document_id = target.receipt_document_id or source.receipt_document_id
+        target.notes = target.notes or source.notes
+
+    async def _move_splits(self, source: Transaction, target: Transaction) -> None:
+        await self._db(
+            self._s.execute(
+                update(TransactionSplit)
+                .where(TransactionSplit.transaction_id == source.id)
+                .values(transaction_id=target.id)
+            ),
+            TransactionNotFoundError,
+        )
+
+    async def _check_transfer_move(
+        self, source: Transaction, target: Transaction, rows: dict[uuid.UUID, Transaction]
+    ) -> None:
+        if not source.is_transfer:
+            return
+        group = source.transfer_group_id
+        if target.is_transfer:
+            if group is not None and target.transfer_group_id == group:
+                return
+            raise SupersedeConflict("supersede_transfer_conflict")
+        if group is not None:
+            await self._check_pair(target, self._partner(source, rows))
+
+    @staticmethod
+    def _clear_transfer(txn: Transaction) -> None:
+        txn.is_transfer = False
+        txn.transfer_group_id = None
+
+    async def _move_transfer(self, source: Transaction, target: Transaction) -> None:
+        group = source.transfer_group_id
+        self._clear_transfer(source)
+        await self._flush()
+        target.is_transfer = True
+        target.transfer_group_id = group
 
     @staticmethod
     def _partner(txn: Transaction, rows: dict[uuid.UUID, Transaction]) -> Transaction:
