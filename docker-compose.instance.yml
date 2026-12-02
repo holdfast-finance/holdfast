@@ -1,0 +1,65 @@
+# Holdfast instance: the owner's REAL-DATA project (compose project `holdfast-instance`, H2).
+#
+#   make instance-up   (or ./scripts/dev.ps1 instance-up)
+#
+# Layered on docker-compose.yml. Differences from dev, all deliberate:
+#  - State lives in bind mounts under ${HOLDFAST_INSTANCE_DIR}: a directory OUTSIDE the repository,
+#    mode 0700 (ADR 0019). `make instance-up` refuses to start unless it is 0700 (scripts/instance-dir.py).
+#    No named volume, so `docker volume prune` and `make down -v` in a checkout cannot reach it.
+#  - Its own env file, ${HOLDFAST_INSTANCE_DIR}/instance.env (never the checkout's .env).
+#  - Only `caddy` publishes a port, on ${INSTANCE_BIND} (a Tailscale IP, or 127.0.0.1): CLAUDE.md rule 12.
+#    db and redis publish nothing. Redis keeps its password from the base file.
+#  - APP_ENV is forced to prod. This is the only project where PLAID_ENV=production may be set,
+#    and only by the owner in instance.env.
+#  - Its own frontend subnet, so it runs beside the dev stack and the sandbox.
+# Never mount the instance directory into any other project (scripts/check-compose-ports.py --sandbox).
+
+name: holdfast-instance
+
+services:
+  db:
+    volumes: !override
+      - ${HOLDFAST_INSTANCE_DIR:?set HOLDFAST_INSTANCE_DIR (make instance-init)}/pgdata:/var/lib/postgresql/data:z
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+
+  redis:
+    volumes: !override
+      - ${HOLDFAST_INSTANCE_DIR:?set HOLDFAST_INSTANCE_DIR (make instance-init)}/redisdata:/data:z
+
+  api:
+    environment:
+      APP_ENV: prod
+      TRUSTED_PROXIES: 127.0.0.0/8,::1/128,172.30.11.0/24
+    volumes: !override
+      - ${HOLDFAST_INSTANCE_DIR:?set HOLDFAST_INSTANCE_DIR (make instance-init)}/documents:/data/documents:z
+
+  worker:
+    environment:
+      APP_ENV: prod
+      TRUSTED_PROXIES: 127.0.0.0/8,::1/128,172.30.11.0/24
+    volumes: !override
+      - ${HOLDFAST_INSTANCE_DIR:?set HOLDFAST_INSTANCE_DIR (make instance-init)}/documents:/data/documents:z
+
+  migrate:
+    environment:
+      APP_ENV: prod
+
+  rotate-keys:
+    environment:
+      APP_ENV: prod
+
+  caddy:
+    environment:
+      APP_HOST: ${APP_HOST:?set APP_HOST in instance.env}
+    ports: !override
+      - "${INSTANCE_BIND:?set INSTANCE_BIND in instance.env (Tailscale IP or 127.0.0.1)}:${INSTANCE_PORT:-8443}:443"
+    volumes: !override
+      - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${HOLDFAST_INSTANCE_DIR:?set HOLDFAST_INSTANCE_DIR (make instance-init)}/caddy_data:/data:z
+      - ${HOLDFAST_INSTANCE_DIR:?set HOLDFAST_INSTANCE_DIR (make instance-init)}/caddy_config:/config:z
+
+networks:
+  frontend:
+    ipam:
+      config: !override
+        - subnet: 172.30.11.0/24

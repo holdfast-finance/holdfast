@@ -1,0 +1,50 @@
+# Holdfast sandbox: the THROWAWAY project (compose project `holdfast-sandbox`, H2).
+#
+#   make sandbox-up / sandbox-down / sandbox-destroy
+#
+# Layered on docker-compose.yml. Synthetic data only:
+#  - Env file is ./.env.sandbox, minted with fresh keys at `make sandbox-up` and deleted by
+#    `make sandbox-destroy`. It is never the real instance's env file.
+#  - PLAID_ENV is hard-coded to sandbox here (no interpolation) and the production secret is
+#    blanked, so no env file can turn this project into a production one.
+#  - Every volume is a named volume of this project. It never bind-mounts the instance directory,
+#    ./data or anything outside the repo (scripts/check-compose-ports.py --sandbox enforces it).
+#  - Only `caddy` publishes, on loopback, on its own port. Its own frontend subnet.
+# ADR 0033 section 7: sandbox and real data never share a household.
+
+name: holdfast-sandbox
+
+services:
+  api:
+    environment: &sandbox-env
+      PLAID_ENV: sandbox
+      PLAID_SECRET_PRODUCTION: ""
+      TRUSTED_PROXIES: 127.0.0.0/8,::1/128,172.30.12.0/24
+    volumes: !override
+      - documents:/data/documents
+
+  worker:
+    environment: *sandbox-env
+    volumes: !override
+      - documents:/data/documents
+
+  migrate:
+    environment:
+      PLAID_ENV: sandbox
+
+  rotate-keys:
+    environment:
+      PLAID_ENV: sandbox
+
+  caddy:
+    ports: !override
+      - "127.0.0.1:${SANDBOX_PORT:-9443}:443"
+
+networks:
+  frontend:
+    ipam:
+      config: !override
+        - subnet: 172.30.12.0/24
+
+volumes:
+  documents:

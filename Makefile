@@ -150,7 +150,7 @@ test-locked: ## make test under flock so parallel worktrees share the test DB sa
 health: ## GET /api/health through Caddy
 	curl -fsSk https://localhost/api/health; echo
 
-ports: env-check ## Assert no compose service publishes beyond the rules
+ports: env-check ports-instances ## Assert no compose service publishes beyond the rules
 	$(COMPOSE) config --format json | python3 scripts/check-compose-ports.py --dev
 	docker compose -f docker-compose.yml config --format json | python3 scripts/check-compose-ports.py
 	@# Prod needs TAILSCALE_BIND_IP/CF_API_TOKEN; use .env values if set, else CI-style dummies.
@@ -159,6 +159,76 @@ ports: env-check ## Assert no compose service publishes beyond the rules
 	 TAILSCALE_BIND_IP=$${tip:-100.64.0.1} \
 	 CF_API_TOKEN=$$( [ -n "$$cft" ] && grep -E '^CF_API_TOKEN=' .env | cut -d= -f2- || printf 'x%.0s' $$(seq 40)) \
 	 $(COMPOSE_PROD) config --format json | python3 scripts/check-compose-ports.py --prod
+
+# --- H2: separate compose projects (docs/ops/instances.md) ---------------------------------------
+# holdfast-instance: the owner's REAL data. Bind mounts in a 0700 directory outside the repo, its own
+# env file inside it. holdfast-sandbox: throwaway, synthetic keys, PLAID_ENV=sandbox only. Neither
+# `make down -v` nor a sandbox-destroy can touch the other project's state.
+INSTANCE_DIR ?= $(HOME)/.local/share/holdfast-instance
+INSTANCE_ENV  = $(INSTANCE_DIR)/instance.env
+COMPOSE_INSTANCE = HOLDFAST_INSTANCE_DIR="$(INSTANCE_DIR)" docker compose -p holdfast-instance --env-file "$(INSTANCE_ENV)" -f docker-compose.yml -f docker-compose.instance.yml
+COMPOSE_SANDBOX  = docker compose -p holdfast-sandbox --env-file .env.sandbox -f docker-compose.yml -f docker-compose.sandbox.yml
+# Rendering config needs no real secrets: dummies, and an empty env file so no .env is read.
+DUMMY_ENV = DATABASE_URL=postgresql+psycopg://u:dummy@db:5432/h MIGRATIONS_DATABASE_URL=postgresql+psycopg://u:dummy@db:5432/h POSTGRES_PASSWORD=dummy POSTGRES_OWNER_PASSWORD=dummy POSTGRES_APP_PASSWORD=dummy REDIS_PASSWORD=dummy FERNET_KEY=dummy
+
+.PHONY: instance-init instance-up instance-down instance-ps instance-migrate sandbox-up sandbox-down sandbox-destroy sandbox-migrate ports-instances
+
+instance-init: ## Create the private real-data directory (0700, outside the repo) and its env file
+	python3 scripts/instance-dir.py init "$(INSTANCE_DIR)"
+	@if [ -e "$(INSTANCE_ENV)" ]; then echo "$(INSTANCE_ENV) exists; left alone"; else \
+	  python3 scripts/gen-keys.py --write --output "$(INSTANCE_ENV)" && \
+	  printf '\n# holdfast-instance (H2)\nINSTANCE_BIND=127.0.0.1\nINSTANCE_PORT=8443\n' >> "$(INSTANCE_ENV)" && \
+	  echo "edit $(INSTANCE_ENV): set INSTANCE_BIND to your Tailscale IP, APP_HOST and APP_BASE_URL"; fi
+
+instance-up: ## Start the REAL-DATA instance (refuses unless its directory is 0700, outside the repo)
+	python3 scripts/instance-dir.py check "$(INSTANCE_DIR)"
+	@test -f "$(INSTANCE_ENV)" || { echo "error: $(INSTANCE_ENV) not found. Run 'make instance-init'." >&2; exit 1; }
+	$(COMPOSE_INSTANCE) build api
+	docker run --rm --user 0 --entrypoint chown -v "$(INSTANCE_DIR)/documents:/data/documents:z" \
+	  $(BACKEND_IMAGE) -R $(BACKEND_UID):$(BACKEND_UID) /data/documents
+	$(COMPOSE_INSTANCE) up -d --build db redis
+	$(COMPOSE_INSTANCE) run --rm migrate
+	$(COMPOSE_INSTANCE) up -d --build
+
+instance-down: ## Stop the real-data instance (never removes its data)
+	$(COMPOSE_INSTANCE) down --remove-orphans
+
+instance-ps: ## List the real-data instance's services
+	$(COMPOSE_INSTANCE) ps
+
+instance-migrate: ## alembic upgrade head in the real-data instance
+	python3 scripts/instance-dir.py check "$(INSTANCE_DIR)"
+	$(COMPOSE_INSTANCE) run --rm migrate
+
+sandbox-up: ## Start the throwaway sandbox (fresh synthetic keys, PLAID_ENV=sandbox, https://localhost:9443)
+	@test -f .env.sandbox || python3 scripts/gen-keys.py --write --output .env.sandbox
+	docker volume inspect holdfast-sandbox_documents >/dev/null 2>&1 || docker volume create \
+	  --label com.docker.compose.project=holdfast-sandbox --label com.docker.compose.volume=documents holdfast-sandbox_documents >/dev/null
+	$(COMPOSE_SANDBOX) build api
+	docker run --rm --user 0 --entrypoint chown -v holdfast-sandbox_documents:/data/documents \
+	  $(BACKEND_IMAGE) -R $(BACKEND_UID):$(BACKEND_UID) /data/documents
+	$(COMPOSE_SANDBOX) up -d --build db redis
+	$(COMPOSE_SANDBOX) run --rm migrate
+	$(COMPOSE_SANDBOX) up -d --build
+
+sandbox-down: ## Stop the sandbox (keeps its volumes and keys)
+	$(COMPOSE_SANDBOX) down --remove-orphans
+
+sandbox-migrate: ## alembic upgrade head in the sandbox
+	$(COMPOSE_SANDBOX) run --rm migrate
+
+sandbox-destroy: ## Delete the sandbox: its containers, volumes and .env.sandbox (never the instance)
+	@test -f .env.sandbox || python3 scripts/gen-keys.py --write --output .env.sandbox
+	$(COMPOSE_SANDBOX) down -v --remove-orphans
+	@command rm -f .env.sandbox
+
+ports-instances: ## Assert the instance and sandbox projects publish and mount only what they should
+	@d=$$(mktemp -d); trap 'rm -rf -- "$$d"' EXIT; \
+	 env $(DUMMY_ENV) HOLDFAST_INSTANCE_DIR="$$d" INSTANCE_BIND=100.64.0.1 APP_HOST=holdfast.example.com \
+	   docker compose --env-file /dev/null -f docker-compose.yml -f docker-compose.instance.yml config --format json \
+	   | python3 scripts/check-compose-ports.py --instance --instance-dir "$$d"; \
+	 env $(DUMMY_ENV) docker compose --env-file /dev/null -f docker-compose.yml -f docker-compose.sandbox.yml config --format json \
+	   | python3 scripts/check-compose-ports.py --sandbox --instance-dir "$$d"
 
 .PHONY: api-types api-types-check api-types-test
 # Hash of the canonical schema is the first line of schema.d.ts (pytest compares it; CI runs pytest).
