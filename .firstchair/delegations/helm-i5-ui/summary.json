@@ -1,0 +1,12 @@
+{
+  "name": "helm-i5-ui",
+  "provider": "grok",
+  "lead": "claude",
+  "mode": "read",
+  "status": "completed",
+  "usage": {
+    "provenance": "unknown",
+    "input_tokens": null,
+    "output_tokens": null
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "anvil-i5-fix",
+  "provider": "codex",
+  "lead": "claude",
+  "mode": "write",
+  "status": "completed",
+  "usage": {
+    "provenance": "measured",
+    "input_tokens": 537777,
+    "output_tokens": 6279
+  }
+}
