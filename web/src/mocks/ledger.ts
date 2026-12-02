@@ -236,6 +236,8 @@ export function seedLedger({
       merchant_key: null,
       ...seedCategory(description),
       has_splits: false,
+      transfer_group_id: null,
+      transfer_counterpart_id: null,
       // The travel card belongs to someone else in the household: read-only for this person.
       can_edit: account !== 'card',
     }

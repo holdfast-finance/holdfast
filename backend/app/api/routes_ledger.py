@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query
 
-from app.api.deps import Ctx, CurrentPrincipal
+from app.api.deps import ArqPool, Ctx, CurrentPrincipal
 from app.schemas.common import MoneyStr
 from app.schemas.ledger import (
     AccountList,
@@ -19,6 +19,7 @@ from app.schemas.ledger import (
     TransactionPage,
     TransactionSummary,
 )
+from app.schemas.transfers import TransactionUnmarkOut, TransferUnmarkIn
 from app.services.ledger import (
     DEFAULT_LIMIT,
     MAX_LIMIT,
@@ -26,6 +27,8 @@ from app.services.ledger import (
     LedgerService,
     TransactionFilters,
 )
+from app.services.refresh import request_auto_refresh
+from app.services.transfers import TransferService
 
 router = APIRouter(tags=["ledger"])
 
@@ -160,3 +163,28 @@ async def release_transaction_category(
     transaction_id: uuid.UUID, ctx: Ctx, principal: CurrentPrincipal
 ) -> TransactionOut:
     return await LedgerService(ctx, principal).release_category(transaction_id)
+
+
+@router.post("/transactions/{transaction_id}/transfer/mark")
+async def mark_transaction_transfer(
+    transaction_id: uuid.UUID, ctx: Ctx, principal: CurrentPrincipal, queue: ArqPool
+) -> TransactionOut:
+    """Mark one leg as a transfer (the other side is an account Holdfast doesn't track).
+    409 when the row is already a transfer."""
+    out = await TransferService(LedgerService(ctx, principal)).mark(transaction_id)
+    await request_auto_refresh(ctx.factory, queue, principal.household_id)
+    return out
+
+
+@router.post("/transactions/{transaction_id}/transfer/unmark")
+async def unmark_transaction_transfer(
+    transaction_id: uuid.UUID,
+    ctx: Ctx,
+    principal: CurrentPrincipal,
+    queue: ArqPool,
+    body: TransferUnmarkIn | None = None,
+) -> TransactionUnmarkOut:
+    never = body.never if body else False
+    out = await TransferService(LedgerService(ctx, principal)).unmark(transaction_id, never=never)
+    await request_auto_refresh(ctx.factory, queue, principal.household_id)
+    return out

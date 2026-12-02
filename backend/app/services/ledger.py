@@ -22,6 +22,7 @@ from sqlalchemy import Select, case, func, select, tuple_
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -36,6 +37,7 @@ from app.models import (
     Institution,
     Transaction,
     TransactionSplit,
+    TransferLink,
 )
 from app.schemas.ledger import (
     AccountList,
@@ -277,7 +279,42 @@ class LedgerService:
             Transaction.category_source,
             has_splits,
             func.public.app_account_writable(Transaction.account_id),
+            Transaction.transfer_group_id,
+            self._counterpart(),
         ).outerjoin(ImportRun, ImportRun.id == Transaction.import_run_id)
+
+    @staticmethod
+    def _counterpart() -> ColumnElement[uuid.UUID | None]:
+        """The other leg of the group or of a link. Each lookup reads ``transaction`` under the
+        reader's RLS, so a leg on an account the reader can't see yields null."""
+        other = aliased(Transaction)
+        in_group = (
+            select(other.id)
+            .where(
+                other.transfer_group_id == Transaction.transfer_group_id,
+                other.id != Transaction.id,
+                other.superseded_by_id.is_(None),
+            )
+            .limit(1)
+            .scalar_subquery()
+        )
+        out_peer = aliased(Transaction)
+        as_outflow = (
+            select(out_peer.id)
+            .join(TransferLink, TransferLink.inflow_id == out_peer.id)
+            .where(TransferLink.outflow_id == Transaction.id, out_peer.superseded_by_id.is_(None))
+            .limit(1)
+            .scalar_subquery()
+        )
+        in_peer = aliased(Transaction)
+        as_inflow = (
+            select(in_peer.id)
+            .join(TransferLink, TransferLink.outflow_id == in_peer.id)
+            .where(TransferLink.inflow_id == Transaction.id, in_peer.superseded_by_id.is_(None))
+            .limit(1)
+            .scalar_subquery()
+        )
+        return func.coalesce(in_group, as_outflow, as_inflow)
 
     def _can_edit(self, account_writable: bool | None) -> bool:
         # The account helper also permits a joint account in a session with no person.
@@ -302,6 +339,8 @@ class LedgerService:
                 "category_source": r[11],
                 "has_splits": bool(r[12]),
                 "can_edit": self._can_edit(r[13]),
+                "transfer_group_id": r[14],
+                "transfer_counterpart_id": r[15],
             }
         )
 

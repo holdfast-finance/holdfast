@@ -66,6 +66,10 @@ class TransactionOut(Model):
     # Whether this reader may change the row: the account has no owner, or the reader owns it.
     # Never derived from `visibility`. False for a principal with no person.
     can_edit: bool
+    # Set on both legs of a same-owner pair; null for a single leg or a link.
+    transfer_group_id: uuid.UUID | None
+    # The other leg of the group or of a link, only when the reader can see it.
+    transfer_counterpart_id: uuid.UUID | None
 
 
 class CategoryChoiceIn(Model):
