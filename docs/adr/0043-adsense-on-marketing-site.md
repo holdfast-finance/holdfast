@@ -1,6 +1,6 @@
 # 0043. Google AdSense on the marketing website only; the product never shows ads or contacts Google
 
-- Status: Accepted (Keel, 2026-11-30)
+- Status: Superseded by ADR 0045 (2026-12-01). Was: Accepted (Keel, 2026-11-30)
 - Date: 2026-11-30
 - Deciders: Keel. Owner request. The AdSense account and its dashboard settings are owner-queue items.
 - Read first: hard rules 9 (new external service) and 13 (ships to strangers), ADR 0009 (two brands),
