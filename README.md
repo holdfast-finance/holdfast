@@ -33,6 +33,82 @@ checksums and limits are in the [release notes](docs/releases/v0.0.0-alpha.md).
 
 Private access over Tailscale and PWA install are planned, not shipped.
 
+## Terminal
+
+`holdfast-console` reads a local Holdfast server from the shell. Plain commands
+work without a window. In a terminal, the same reads open as a window. The
+console does not start Plaid, an import, or a ledger write.
+
+```sh
+make console
+# or: scripts/holdfast-console
+# Windows: cd backend; uv run python -m app.console
+```
+
+Sign in with `holdfast-console auth login`. The password is prompted, or read
+from stdin with `--password-stdin`. It is never an argument. The pictures below
+use Example Checking at First Example Bank. They are not a live server.
+
+![The holdfast window, dark theme: health, session, and what is on file](docs/assets/console-dashboard.svg)
+
+Ctrl-T switches to the light theme. The choice is remembered.
+
+![The same window in the light theme](docs/assets/console-dashboard-light.svg)
+
+### Commands
+
+| Command | What it prints |
+| --- | --- |
+| `holdfast-console` | The window |
+| `holdfast-console health` | Server, database, and redis |
+| `holdfast-console accounts` | Names, balances, and masks |
+| `holdfast-console transactions` | Recent rows, newest first |
+| `holdfast-console connections` | Link status |
+| `holdfast-console imports` | Import and reconcile status |
+| `holdfast-console doctor` | State files, TLS, and the session. Tightens the directory to mode 0700 |
+| `holdfast-console auth login` | Sign in |
+| `holdfast-console auth logout` | Sign out. `--dry-run` changes nothing. `--yes` skips the prompt |
+| `holdfast-console auth whoami` | The signed-in person |
+| `holdfast-console --json accounts` | One JSON object. Amounts stay strings. `--json` goes before the command |
+
+`holdfast-console console accounts` opens that list directly. Every command
+takes `--help`.
+
+![The CLI: health, accounts, transactions, connections, and imports](docs/assets/console-cli.svg)
+
+### Keys
+
+| Key | What it does |
+| --- | --- |
+| `j` / `k` or the arrows | Move |
+| Enter | Open the highlighted row |
+| Esc | Back |
+| `a` `t` `c` `i` | Accounts, transactions, connections, imports |
+| `f` | Read the server again |
+| `?` | Every key |
+| Ctrl-T | Dark or light |
+| `q` or Ctrl-C | Quit. Ctrl-C works on any screen |
+
+![Accounts](docs/assets/console-accounts.svg)
+
+![Transactions](docs/assets/console-transactions.svg)
+
+![Connections](docs/assets/console-connections.svg)
+
+![Import runs](docs/assets/console-imports.svg)
+
+### Where things are kept
+
+| What | Where |
+| --- | --- |
+| Session cookie | `$XDG_STATE_HOME/holdfast/console/session.json`, mode 0600 |
+| Theme | `settings.json` in that directory |
+| Another directory | `HOLDFAST_STATE_DIR` |
+| Server | `HOLDFAST_URL`, or `https://localhost` |
+
+The session file holds the cookie, not a password and not a ledger row.
+See [ADR 0044](docs/adr/0044-finance-console.md).
+
 ## Docs
 
 - [PLAN.md](PLAN.md): full build spec

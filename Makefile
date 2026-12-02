@@ -20,7 +20,7 @@ ENV_INSTANCE := env -i PATH="$$PATH" HOME="$$HOME" HOLDFAST_INSTANCE_DIR="$(HOLD
 COMPOSE_INSTANCE := $(ENV_INSTANCE) docker compose -p $(INSTANCE_PROJECT) --env-file "$(HOLDFAST_INSTANCE_DIR)/instance.env" -f docker-compose.yml -f docker-compose.instance.yml
 COMPOSE_SANDBOX  := docker compose -p $(SANDBOX_PROJECT) --env-file .env.sandbox -f docker-compose.yml -f docker-compose.sandbox.yml
 
-.PHONY: help docs-dir up instance-init instance-up instance-down instance-migrate instance-ps instance-logs sandbox-up sandbox-down sandbox-migrate sandbox-destroy up-prod down logs ps test test-db lint lint-imports fmt migrate rotate-keys rotate-keys-prod seed keys keys-add-missing check health ports env-check sync test-locked release-check dist
+.PHONY: help docs-dir up instance-init instance-up instance-down instance-migrate instance-ps instance-logs sandbox-up sandbox-down sandbox-migrate sandbox-destroy up-prod down logs ps test test-db lint lint-imports fmt migrate rotate-keys rotate-keys-prod seed keys keys-add-missing check health ports env-check sync test-locked release-check dist console
 
 help: ## Show this help
 	@echo "Holdfast make targets:"
@@ -211,6 +211,9 @@ test-locked: ## make test under flock so parallel worktrees share the test DB sa
 
 health: ## GET /api/health through Caddy
 	curl -fsSk https://localhost/api/health; echo
+
+console: ## Open the read-only terminal console (dev group; ADR 0044)
+	cd backend && uv run python -m app.console
 
 ports: env-check ## Assert no compose service publishes beyond the rules
 	$(COMPOSE) config --format json | python3 scripts/check-compose-ports.py --dev

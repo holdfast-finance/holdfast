@@ -15,7 +15,17 @@ from pathlib import Path
 import pytest
 
 APP = Path(__file__).resolve().parents[1] / "app"
-SCANNED = ("domain", "integrations", "importers", "services", "tax", "models", "schemas", "api")
+SCANNED = (
+    "domain",
+    "integrations",
+    "importers",
+    "services",
+    "tax",
+    "models",
+    "schemas",
+    "api",
+    "console",
+)
 PRAGMA = re.compile(r"#\s*money-lint:\s*allow\s+\S+")
 
 
