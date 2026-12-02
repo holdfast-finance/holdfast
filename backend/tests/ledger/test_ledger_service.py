@@ -185,10 +185,18 @@ async def test_rule_category_is_not_audited_and_none_clears(
     a = await _account(factory, household)
     t = await _txn(factory, household, a, "-5.00")
     c = await _category(factory, household)
+    alex, _ = await _two_people(factory, household)
+    rid = await _rule(factory, household, alex, c)
     async with scoped_session(factory, household, None, household_wide=True) as s:
         svc = LedgerWriter(s, household, user_id=USER)
-        await svc.apply_category(t, c, AutoCategorySource.RULE)
-    assert (await _row(factory, household, t)).category_source == "rule"
+        with pytest.raises(LedgerRuleError, match="needs its rule id"):
+            await svc.apply_category(t, c, AutoCategorySource.RULE)
+    async with scoped_session(factory, household, None, household_wide=True) as s:
+        await LedgerWriter(s, household, user_id=USER).apply_category(
+            t, c, AutoCategorySource.RULE, rid
+        )
+    row = await _row(factory, household, t)
+    assert (row.category_source, row.category_rule_id) == ("rule", rid)
     async with scoped_session(factory, household, None, household_wide=True) as s:
         await LedgerWriter(s, household).apply_category(t, None, AutoCategorySource.RULE)
     row = await _row(factory, household, t)
@@ -229,13 +237,23 @@ async def test_source_precedence_is_user_rule_plaid_ml(
     a = await _account(factory, household)
     first = await _category(factory, household, "First")
     second = await _category(factory, household, "Second")
+    alex, _ = await _two_people(factory, household)
+    rid = await _rule(factory, household, alex, first)
+
+    def rule_id(source: AutoCategorySource) -> uuid.UUID | None:
+        return rid if source is AutoCategorySource.RULE else None
+
     for existing in AutoCategorySource:
         for new in AutoCategorySource:
             t = await _txn(factory, household, a, "-5.00")
             async with scoped_session(factory, household, None, household_wide=True) as s:
-                assert await LedgerWriter(s, household).apply_category(t, first, existing)
+                assert await LedgerWriter(s, household).apply_category(
+                    t, first, existing, rule_id(existing)
+                )
             async with scoped_session(factory, household, None, household_wide=True) as s:
-                applied = await LedgerWriter(s, household).apply_category(t, second, new)
+                applied = await LedgerWriter(s, household).apply_category(
+                    t, second, new, rule_id(new)
+                )
             row = await _row(factory, household, t)
             assert applied == (rank[new] >= rank[existing]), (existing, new)
             want = (second, new.value) if applied else (first, existing.value)

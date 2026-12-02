@@ -321,6 +321,9 @@ class LedgerWriter:
         self._require_live(txn)
         if not can_replace_category(txn.category_source, auto.value):
             return False
+        if auto is AutoCategorySource.RULE and category_id is not None and rule_id is None:
+            # A rule-sourced category with no rule is invisible to Clear and "Set by rule".
+            raise LedgerRuleError("a rule category needs its rule id")
         if auto is AutoCategorySource.RULE and await self._has_splits(transaction_id):
             return False
         txn.category_id = category_id
