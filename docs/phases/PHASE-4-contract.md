@@ -133,7 +133,9 @@ class CompiledPattern(Protocol):
                *, rule_id: UUID | None = None) -> bool: ...
 MAX_PATTERN_LENGTH = 128
 MAX_SUBJECT_LENGTH = 256          # ADR 0024 point 5 (was 1,024; measured, see the ADR)
-PROBE_LIMIT_MICROSECONDS = 10     # ADR 0024 point 4b, per probe family
+PROBE_LIMIT_MICROSECONDS = 10     # ADR 0024 point 4b, per probe family; reject only if also > PROBE_RATIO_LIMIT x calibration
+PROBE_RATIO_LIMIT = 5             # candidate / calibration-pattern cost. Data: benign max 3.1, adversarial min 7.6
+PROBE_CEILING_MICROSECONDS = 200  # rejected regardless of ratio
 MAX_CLASS_ATOMS = 16              # ADR 0024 point 4b
 REGEX_BUDGET_SECONDS = 10         # ADR 0024 point 9: preview, apply, clear
 INGEST_REGEX_US_PER_ROW = 500     # int microseconds, no float. ADR 0024 point 9: ingest, checked every 1,000 rows
@@ -155,6 +157,10 @@ def compile_stored_pattern(pattern: str) -> CompiledPattern  # loader path: RE2 
   uncapped, and the probe emits one prefix family per run (longest first, `MAX_PREFIX_RUNS = 4`).
   Inline flags give `PATTERN_INLINE_FLAGS`; other refused syntax gives the neutral
   `PATTERN_UNSUPPORTED`.
+- Relative probe: cost is compared with a calibration pattern run interleaved on the same subjects, so
+  load cancels. Structural ceiling (budgets on, probe off): worst accepted required rejection is
+  `A?A?...` at 123 us (probe ratio 62-67), under the 500 us ingest budget. `BOUNDED_ACCEPTS` holds the
+  two Georgian `{8}` escape-class patterns, about 9 us, accepted on purpose.
 - Class positions: every `.`, class or branching group in sequence counts 1, times its `{n}`, over
   the same calculator. `MAX_CLASS_POSITIONS = 10` (was 24), refused with PATTERN_TOO_COMPLEX. With the probe off, search cost against positions measured 8: 1.5 µs, 10: 1.9, 12: 53, 16: 92, 23: 114, so the DFA-cache cliff sits between 10 and 12 and the probe cannot enumerate every prefix shape above it. Literals are free,
   and a count on a single literal or a pure-literal group costs nothing against either budget

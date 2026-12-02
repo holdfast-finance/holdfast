@@ -19,6 +19,8 @@ except ImportError:
 MAX_PATTERN_LENGTH = 128
 MAX_SUBJECT_LENGTH = 256
 PROBE_LIMIT_MICROSECONDS = 10
+PROBE_RATIO_LIMIT = 5
+PROBE_CEILING_MICROSECONDS = 200
 MAX_CLASS_ATOMS = 16
 MAX_PROBE_FAMILIES = 160
 MAX_PREFIX_RUNS = 4
@@ -539,16 +541,45 @@ def _probe_families(
             yield _subjects(rng, alphabet, 32, run)
 
 
-def _family_mean_ns(pattern: str, subjects: tuple[str, ...]) -> int:
-    # Integer nanoseconds: the best of three cold runs, averaged per subject.
-    def one_run() -> int:
-        search = _compile_cold(pattern).search
-        started = perf_counter_ns()
-        for subject in subjects:
-            search(subject)
-        return perf_counter_ns() - started
+# A fixed, representative benign pattern. Its cost on the same subjects is the yardstick, so the
+# probe's decision is a ratio that machine load cancels out of.
+_CALIBRATION_PATTERN = r"PAYMENT \d+"
 
-    return min(one_run() for _ in range(3)) // len(subjects)
+
+def _timed_run(pattern: str, subjects: tuple[str, ...]) -> int:
+    search = _compile_cold(pattern).search
+    started = perf_counter_ns()
+    for subject in subjects:
+        search(subject)
+    return perf_counter_ns() - started
+
+
+def _family_costs(pattern: str, subjects: tuple[str, ...]) -> tuple[int, int]:
+    """Best-of-three mean ns per subject for the candidate and the calibration pattern.
+
+    Runs are interleaved (calibration, candidate, calibration, candidate, ...) so both see the
+    same machine conditions.
+    """
+    best_cal = best_cand = 0
+    for attempt in range(3):
+        cal = _timed_run(_CALIBRATION_PATTERN, subjects)
+        cand = _timed_run(pattern, subjects)
+        best_cal = cal if attempt == 0 else min(best_cal, cal)
+        best_cand = cand if attempt == 0 else min(best_cand, cand)
+    return best_cand // len(subjects), max(best_cal // len(subjects), 1)
+
+
+def _family_too_slow(pattern: str, subjects: tuple[str, ...]) -> bool:
+    """Reject when the cost is over the absolute limit AND over the ratio limit to the
+    calibration pattern (load slows both, so the ratio cancels it), or over the ceiling outright.
+    A first rejection is re-measured once and both measurements must reject."""
+    for _ in range(2):
+        cand, cal = _family_costs(pattern, subjects)
+        over_ceiling = cand > PROBE_CEILING_MICROSECONDS * 1_000
+        slow = cand > PROBE_LIMIT_MICROSECONDS * 1_000 and cand > cal * PROBE_RATIO_LIMIT
+        if not (over_ceiling or slow):
+            return False
+    return True
 
 
 def _compile_checked(pattern: str) -> tuple[_Pattern, _Scan]:
@@ -604,6 +635,6 @@ def compile_pattern(pattern: str) -> CompiledPattern:
         if count > MAX_PROBE_FAMILIES:
             # A cap that is hit rejects. It never accepts what it could not finish probing.
             raise RuleValidationError(PATTERN_TOO_COMPLEX)
-        if _family_mean_ns(pattern, subjects) > PROBE_LIMIT_MICROSECONDS * 1_000:
+        if _family_too_slow(pattern, subjects):
             raise RuleValidationError(PATTERN_TOO_SLOW)
     return compiled

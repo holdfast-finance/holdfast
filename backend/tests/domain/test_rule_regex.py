@@ -18,6 +18,7 @@ from app.domain.rule_regex import (
     compile_pattern,
 )
 from tests.domain.regex_corpus import (
+    BOUNDED_ACCEPTS,
     BUDGET_ONLY,
     BUDGET_REJECTIONS,
     CORPUS,
@@ -27,7 +28,6 @@ from tests.domain.regex_corpus import (
 )
 
 
-@pytest.mark.strict_probe
 @pytest.mark.parametrize("pattern", REQUIRED_REJECTIONS)
 def test_required_corpus_patterns_are_refused(pattern: str) -> None:
     with pytest.raises(RuleValidationError) as caught:
@@ -40,7 +40,6 @@ def test_required_corpus_patterns_are_refused(pattern: str) -> None:
     )
 
 
-@pytest.mark.strict_probe
 @pytest.mark.parametrize(
     "pattern", [p for p in (*REQUIRED_REJECTIONS, *PROBE_ONLY_VARIANTS) if p not in BUDGET_ONLY]
 )
@@ -128,7 +127,6 @@ def test_group_alphabet_includes_the_samples_of_classes_inside_it() -> None:
     assert any(set("XY") <= set(a) for a in alphabets)
 
 
-@pytest.mark.strict_probe
 @pytest.mark.parametrize("pattern", CORPUS)
 @pytest.mark.skipif(
     bool(os.environ.get("SKIP_REGEX_TIMING")) and not os.environ.get("CI"),
@@ -286,7 +284,6 @@ _WORST_CASES = (
 )
 
 
-@pytest.mark.strict_probe
 @pytest.mark.parametrize("pattern", _WORST_CASES)
 def test_save_time_is_bounded_and_a_cap_hit_rejects(pattern: str) -> None:
     assert len(pattern) <= rule_regex.MAX_PATTERN_LENGTH
@@ -369,7 +366,7 @@ def test_pure_literal_patterns_skip_the_timing_probe(monkeypatch: pytest.MonkeyP
     def no_probe(*_: object) -> int:
         pytest.fail("a literal-only pattern was timed")
 
-    monkeypatch.setattr(rule_regex, "_family_mean_ns", no_probe)
+    monkeypatch.setattr(rule_regex, "_family_costs", no_probe)
     assert compile_pattern("A" * 128).search("a" * 128)
     assert rule_regex._scan("A" * 128).pure_literal
     assert not rule_regex._scan("AB|CD").pure_literal
@@ -608,7 +605,6 @@ def test_phone_and_date_shapes_fit_both_budgets(pattern: str) -> None:
     assert compile_pattern(pattern)
 
 
-@pytest.mark.strict_probe
 @pytest.mark.parametrize("pattern", ("[XY]*X[XYZ]{10}W", "(?:X|Y)*X(?:X|Y|Z){10}W"))
 def test_ten_count_blow_up_shapes_are_refused_by_budget_and_by_the_probe(
     pattern: str, monkeypatch: pytest.MonkeyPatch
@@ -624,3 +620,72 @@ def test_ten_count_blow_up_shapes_are_refused_by_budget_and_by_the_probe(
     with pytest.raises(RuleValidationError) as caught:
         compile_pattern(pattern)
     assert str(caught.value) == PATTERN_TOO_SLOW
+
+
+def test_structurally_accepted_rejections_stay_under_the_ingest_budget_with_the_probe_off() -> None:
+    """Structural budgets at defaults, probe off: what they let through costs little per search.
+
+    Measured max 123 us (the A?A?... blow-up, which the probe refuses at ratio 62-67). The bound
+    is 250 us, 2x under the 500 us ingest budget, so a loaded runner does not flake it.
+    """
+    worst = 0
+    for pattern in dict.fromkeys((*REQUIRED_REJECTIONS, *PROBE_ONLY_VARIANTS)):
+        try:
+            compiled, scanned = rule_regex._compile_checked(pattern)
+            if (
+                scanned.repeat_cost > rule_regex.MAX_REPEAT_BUDGET
+                or scanned.class_positions > rule_regex.MAX_CLASS_POSITIONS
+                or compiled.engine.programsize > rule_regex.MAX_PROGRAM_SIZE
+                or len(scanned.atoms) > rule_regex.MAX_CLASS_ATOMS
+            ):
+                continue
+            alphabets = tuple(rule_regex._atom_alphabets(scanned.atoms))
+        except RuleValidationError:
+            continue
+        groups = rule_regex._group_alphabets(scanned.groups)
+        for family in rule_regex._probe_families(
+            alphabets, scanned.literals, scanned.runs, groups, scanned.maximal_runs
+        ):
+            worst = max(worst, rule_regex._family_costs(pattern, family)[0])
+    assert worst <= 250_000
+
+
+@pytest.mark.parametrize("pattern", BOUNDED_ACCEPTS)
+def test_bounded_accepts_are_accepted_and_cheap(pattern: str) -> None:
+    _, scanned = rule_regex._compile_checked(pattern)
+    assert compile_pattern(pattern)
+    alphabets = tuple(rule_regex._atom_alphabets(scanned.atoms))
+    groups = rule_regex._group_alphabets(scanned.groups)
+    families = list(
+        rule_regex._probe_families(
+            alphabets, scanned.literals, scanned.runs, groups, scanned.maximal_runs
+        )
+    )
+    # The one absolute-time assertion allowed: measured about 9 us, so 50 us is 5x headroom for
+    # CI load. It guards the "bounded cost" claim that justifies accepting these patterns.
+    best = min(
+        max(rule_regex._family_costs(pattern, family)[0] for family in families) for _ in range(5)
+    )
+    assert best <= 50_000
+
+
+def test_probe_decision_is_a_ratio_to_the_calibration_pattern(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    subjects = ("A" * 256,)
+    # Slow in absolute terms but only 3x the calibration: load, not the pattern.
+    monkeypatch.setattr(rule_regex, "_family_costs", lambda *_: (60_000, 20_000))
+    assert not rule_regex._family_too_slow("X", subjects)
+    # Over the absolute limit and over 5x: refused.
+    monkeypatch.setattr(rule_regex, "_family_costs", lambda *_: (60_000, 2_000))
+    assert rule_regex._family_too_slow("X", subjects)
+    # Over 5x but under 10 us absolute: accepted.
+    monkeypatch.setattr(rule_regex, "_family_costs", lambda *_: (8_000, 500))
+    assert not rule_regex._family_too_slow("X", subjects)
+    # Far over the ceiling: refused whatever the ratio.
+    monkeypatch.setattr(rule_regex, "_family_costs", lambda *_: (300_000, 200_000))
+    assert rule_regex._family_too_slow("X", subjects)
+    # One bad measurement alone does not reject.
+    results = iter([(60_000, 2_000), (3_000, 2_000)])
+    monkeypatch.setattr(rule_regex, "_family_costs", lambda *_: next(results))
+    assert not rule_regex._family_too_slow("X", subjects)

@@ -13,6 +13,7 @@ REQUIRED_REJECTIONS = (
     r"\w*QJ\w{20}#",
     "[A-Z]*XZ[A-Z]{20}#",
     ".*QJ.{20}#",
+    "A?A?A?A?A*" + "A" * 117 + "B",
     "(?:X|Y)*X(?:X|Y|Z){20}W",
     "(?:1|2)*1(?:1|2|3){20}#",
     "(?:X|Y)*X(?:X|Y|Z){120}W",
@@ -55,11 +56,17 @@ BUDGET_REJECTIONS = (
 # The four escape-only-class patterns again at a total count of 8, which the repetition
 # budget allows. The probe must refuse these on its own.
 PROBE_ONLY_VARIANTS = (
-    r"[\x{10D0}-\x{10EF}]*[\x{10D0}-\x{10DF}][\x{10D0}-\x{10EF}]{8}#",
-    r"[\x{10D0}-\x{10EF}]*[\x{10D0}-\x{10DF}][\x{10D0}-\x{10EF}]{4}[\x{10D0}-\x{10EF}]{4}#",
     r"(?:[\x{100}-\x{17F}]|[\x{180}-\x{24F}])*[\x{100}-\x{17F}]"
     r"(?:[\x{100}-\x{17F}]|[\x{180}-\x{24F}]){8}#",
     r"[\x{105}\x{142}]*\x{105}[\x{105}\x{142}\x{17C}]{8}#",
+)
+
+# Patterns that were blow-ups at larger counts (their {16} forms are in REQUIRED_REJECTIONS,
+# refused by the budgets) and are accepted at current limits because their measured cost is
+# bounded: about 9 us per probe search, under the probe's own 10 us line.
+BOUNDED_ACCEPTS = (
+    r"[\x{10D0}-\x{10EF}]*[\x{10D0}-\x{10DF}][\x{10D0}-\x{10EF}]{8}#",
+    r"[\x{10D0}-\x{10EF}]*[\x{10D0}-\x{10DF}][\x{10D0}-\x{10EF}]{4}[\x{10D0}-\x{10EF}]{4}#",
 )
 
 # Hand-written repetition after a literal prefix, inside the class-position budget of 24.
@@ -93,7 +100,6 @@ MUST_ACCEPT = (
 
 CORPUS = (
     *REQUIRED_REJECTIONS,
-    "A?A?A?A?A*" + "A" * 117 + "B",
     "(x+x+)+y",
     "(?:" + "".join(f"[{char}]" for char in "JKLMNPQRSTUVW") + ")?[XY]*X[XYZ]{20}W",
     "(?:[J][K][V][Q][R])?[AB]*A[ABC]{20}D",

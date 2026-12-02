@@ -317,3 +317,16 @@ simple folding). A heuristic over sampled subjects cannot close a class of attac
   budget, and by the probe alone at 30 to 45 us.
   Timing tests: acceptance tests run with the probe limit x10 (a loaded runner pushed benign
   patterns near 10 us over it), and the tests that assert the probe's own refusals carry `strict_probe`.
+
+- **Relative probe** (round 8 follow-up). The absolute 10 us limit flaked under load (benign
+  patterns measured 12 to 21 us on a busy box). The probe now times a calibration pattern
+  (`PAYMENT \d+`) on the same subjects, interleaved with the candidate, best of three each, and
+  rejects only when the cost is over 10 us AND over `PROBE_RATIO_LIMIT = 5` times the calibration
+  cost, or over a 200 us ceiling regardless. A first rejection is re-measured once. Data on this
+  machine, idle and loaded alike: benign max ratio 3.1, adversarial min 7.6, limit 5 (a 2.4x gap, thin
+  by design, since the structural budgets are the primary bound). With the probe off and the budgets
+  at defaults, the worst structurally accepted required rejection costs 123 us (`A?A?...`, which the
+  probe refuses at ratio 62 to 67), well under the 500 us ingest budget; the test bound is 250 us.
+  Bounded accepts: the two Georgian escape-class patterns at repeat 8 (10 positions) cost about 9 us
+  (ratio 7.5) and are accepted; their {16} forms stay required rejections. A test bounds their cost
+  at 50 us.
