@@ -16,7 +16,7 @@ from app.models.accounts import (
 )
 from app.models.agent import AgentConversation, AgentFinding, AgentMessage
 from app.models.audit import AuditLog
-from app.models.budgets import Budget, BudgetLine
+from app.models.budgets import Budget, BudgetLine, BudgetLineAmount
 from app.models.connectors import ConnectorAccountLink, PlaidLinkSlot
 from app.models.credit import CreditInquiry, CreditReport, CreditScoreEntry, Tradeline
 from app.models.documents import Document, ParsedField
@@ -48,6 +48,7 @@ __all__ = [
     "BankConnection",
     "Budget",
     "BudgetLine",
+    "BudgetLineAmount",
     "Category",
     "ConnectorAccountLink",
     "CreditInquiry",

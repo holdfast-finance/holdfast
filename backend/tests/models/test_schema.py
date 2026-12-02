@@ -118,7 +118,8 @@ def test_rls_enabled_and_forced_where_expected(owner_engine: Engine) -> None:
         *HOUSEHOLD_TABLES,
         "household",
         "audit_log",
-        *(with_household_id - set(IDENTITY_TABLES)),
+        # Views carry household_id too; they are security-invoker and own no policies.
+        *(with_household_id - set(IDENTITY_TABLES) - {"v_ledger_lines"}),
     ):
         assert flags[name] == (True, True), name
         assert name in policies, name
