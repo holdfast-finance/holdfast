@@ -4,7 +4,7 @@ Draft for Keel. The policy covers Holdfast's self-hosted product. The public rel
 
 ## Versioning
 
-The product uses [SemVer 2.0.0](https://semver.org/). The first product version is `0.0.0-alpha`, with release tag `v0.0.0-alpha`. The web manifest uses that same string. Python packaging cannot use the SemVer hyphen, so the package and lock metadata use the [PEP 440](https://peps.python.org/pep-0440/) form `0.0.0a0`. `0.0.0-alpha` and `0.0.0a0` are one pre-release, not two versions. Update the manifests and affected lock metadata together. Later numbered prereleases map the same way, such as `0.1.0-beta.1` to `0.1.0b1` and `1.0.0-rc.1` to `1.0.0rc1`. Phase tags such as `phase-1.5` mark accepted milestones. They are not product versions.
+The first product version is `0.0.0-alpha`, with release tag `v0.0.0-alpha`. The web manifest uses `0.0.0-alpha`. The Python package uses its normalized equivalent, `0.0.0a0`. Update the manifests and affected lock metadata together. Subsequent numbered prereleases map the same way, such as `0.1.0-beta.1` to `0.1.0b1` and `1.0.0-rc.1` to `1.0.0rc1`. Phase tags such as `phase-1.5` mark accepted milestones. [SemVer 2.0.0](https://semver.org/) · [PEP 440](https://peps.python.org/pep-0440/)
 
 - Bump the minor version for intentional compatibility breaks during initial development and document the change and migration steps.
 - Bump the prerelease identifier for a new artifact on the same version core.
@@ -27,9 +27,5 @@ Before `1.0.0`, each release names the upgrade paths tested for that version and
 1. Harbor verifies that the candidate is a green commit on `main`, both merge gates passed on its PR, and the tag, changelog, manifests, lock metadata and artifact versions agree. During development of the release job, capture a successful dry run and demonstrate that a version mismatch stops publishing.
 2. Sounding records the clean install and upgrade checks that apply to the stage. Attach command results and workflow links to the candidate SHA. Use synthetic accounts and data.
 3. Beacon drafts release notes with the supported upgrade path, compatibility changes, known limitations and artifact verification instructions. Include backup and recovery instructions for schema changes.
-4. Keel alone owns tags and GitHub releases, and is the only one who creates either. Record the tag, commit, and workflow run. Verify that the published checksums match the artifacts that passed acceptance. Setting the version strings in a pull request does not create a tag or a GitHub release.
+4. Keel alone creates the release tag and publishes the artifacts. Record the tag, commit, and workflow run. Verify that the published checksums match the artifacts that passed acceptance.
 5. If a release needs correction, Keel uses the PR gate to revert the application change and releases a new version. Follow the documented recovery procedure for schema changes.
-
-## CI
-
-Release jobs stay on GitHub's free tier ([ADR 0013](../adr/0013-free-tier-cicd.md)). There is no paid CI plan. Harbor owns `.github/workflows`. This policy does not change those workflows.
