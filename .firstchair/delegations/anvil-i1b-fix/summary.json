@@ -1,0 +1,12 @@
+{
+  "name": "anvil-i1b-fix",
+  "provider": "codex",
+  "lead": "claude",
+  "mode": "write",
+  "status": "completed",
+  "usage": {
+    "provenance": "measured",
+    "input_tokens": 612139,
+    "output_tokens": 5183
+  }
+}
