@@ -11,6 +11,7 @@ import httpx
 import pytest
 import structlog
 
+from app.integrations.plaid import client as plaid_client
 from app.integrations.plaid.client import (
     API_VERSION,
     PlaidClient,
@@ -34,6 +35,68 @@ def creds(env: str = "sandbox") -> PlaidCredentials:
 
 def client_for(handler: Any, env: str = "sandbox") -> PlaidClient:
     return PlaidClient(creds(env), transport=httpx.MockTransport(handler))
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/accounts/get",
+        "/institutions/get",
+        "/item/public_token/exchange",
+        "/link/token/create",
+        "/link/token/get",
+        "/transactions/sync",
+    ],
+)
+@pytest.mark.parametrize("env", ["sandbox", "production"])
+async def test_allowed_endpoints_reach_the_transport(path: str, env: str) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == path
+        return httpx.Response(200, json={"request_id": "example"})
+
+    async with client_for(handler, env) as plaid:
+        assert await plaid.post(path, {}) == {"request_id": "example"}
+
+
+def unexpected_request(request: httpx.Request) -> httpx.Response:
+    pytest.fail("Refused Plaid request reached the transport")
+
+
+@pytest.mark.parametrize("path", ["/item/get", "/sandbox/public_token/create"])
+async def test_unlisted_endpoints_are_refused(path: str) -> None:
+    async with client_for(unexpected_request) as plaid:
+        with pytest.raises(ValueError, match="Plaid endpoint is not allowed"):
+            await plaid.post(path, {})
+
+
+@pytest.mark.parametrize(
+    "prefix", ["transfer", "payment_initiation", "signal", "processor", "bank_transfer"]
+)
+async def test_forbidden_prefix_overrides_allowlist(
+    prefix: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = f"/{prefix}/example"
+    monkeypatch.setattr(plaid_client, "_ALLOWED_ENDPOINTS", frozenset({path}))
+    async with client_for(unexpected_request) as plaid:
+        with pytest.raises(ValueError, match="Plaid endpoint is not allowed"):
+            await plaid.post(path, {})
+
+
+async def test_allowlisted_sandbox_endpoint_requires_sandbox(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = "/sandbox/public_token/create"
+    monkeypatch.setattr(plaid_client, "_ALLOWED_ENDPOINTS", frozenset({path}))
+    async with client_for(unexpected_request, "production") as plaid:
+        with pytest.raises(ValueError, match="Plaid endpoint is not allowed"):
+            await plaid.post(path, {})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == path
+        return httpx.Response(200, json={})
+
+    async with client_for(handler) as plaid:
+        assert await plaid.post(path, {}) == {}
 
 
 async def test_numbers_with_a_fraction_parse_as_decimal_never_float() -> None:
@@ -164,7 +227,7 @@ async def test_odd_code_fields_are_replaced_not_passed_through() -> None:
 
     async with client_for(handler) as plaid:
         with pytest.raises(PlaidError) as info:
-            await plaid.post("/item/get", {})
+            await plaid.post("/institutions/get", {})
     assert info.value.error_type == "UNKNOWN"
     assert info.value.error_code == "UNKNOWN"
     assert info.value.request_id is None
@@ -218,7 +281,7 @@ async def test_redirects_are_not_followed() -> None:
 
 async def test_no_key_reaches_a_log_line(caplog: pytest.LogCaptureFixture) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/down":
+        if request.url.path == "/accounts/get":
             raise httpx.ConnectError("refused")
         return httpx.Response(
             400,
@@ -236,7 +299,7 @@ async def test_no_key_reaches_a_log_line(caplog: pytest.LogCaptureFixture) -> No
             with pytest.raises(PlaidError):
                 await plaid.post("/institutions/get", {})
             with pytest.raises(PlaidUnavailable):
-                await plaid.post("/down", {})
+                await plaid.post("/accounts/get", {})
     rendered = json.dumps(events, default=str) + caplog.text
     assert SECRET not in rendered and CLIENT_ID not in rendered
     assert "echo" not in rendered  # Plaid's free-text message is not logged either
@@ -273,10 +336,10 @@ async def test_only_a_2xx_with_a_body_counts_as_success(status: int) -> None:
 
     async with client_for(handler) as plaid:
         if status == 204:
-            assert (await plaid.post("/x", {}))["request_id"] == "r"
+            assert (await plaid.post("/institutions/get", {}))["request_id"] == "r"
         else:
             with pytest.raises(PlaidError) as info:
-                await plaid.post("/x", {})
+                await plaid.post("/institutions/get", {})
             assert info.value.error_code == "UNKNOWN"
 
 

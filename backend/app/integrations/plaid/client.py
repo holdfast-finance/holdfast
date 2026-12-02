@@ -31,6 +31,23 @@ BASE_URLS: dict[PlaidEnv, str] = {
     "sandbox": "https://sandbox.plaid.com",
     "production": "https://production.plaid.com",
 }
+_ALLOWED_ENDPOINTS = frozenset(
+    {
+        "/accounts/get",
+        "/institutions/get",
+        "/item/public_token/exchange",
+        "/link/token/create",
+        "/link/token/get",
+        "/transactions/sync",
+    }
+)
+_FORBIDDEN_PREFIXES = (
+    "/transfer/",
+    "/payment_initiation/",
+    "/signal/",
+    "/processor/",
+    "/bank_transfer/",
+)
 # Pinned so a default-version change in the Plaid dashboard cannot change response shapes.
 API_VERSION = "2020-09-14"
 DEFAULT_TIMEOUT = httpx.Timeout(20, connect=10)
@@ -154,7 +171,15 @@ class PlaidClient:
 
     async def post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         """POST ``body`` to ``path`` and return the decoded object (numbers with a fraction are
-        ``Decimal``). Raises :class:`PlaidError` or :class:`PlaidUnavailable`."""
+        ``Decimal``). Raises ``ValueError`` for a refused endpoint, or :class:`PlaidError` or
+        :class:`PlaidUnavailable` for a failed request."""
+        if (
+            path.startswith(_FORBIDDEN_PREFIXES)
+            or path not in _ALLOWED_ENDPOINTS
+            or (path.startswith("/sandbox/") and self._credentials.env != "sandbox")
+        ):
+            raise ValueError("Plaid endpoint is not allowed")
+
         # HTTPX encodes string header values as ASCII. Validate only the credentials here,
         # so errors from serializing the body or sending the request retain their own meaning.
         if not credentials_well_formed(self._credentials):

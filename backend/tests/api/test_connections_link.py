@@ -782,6 +782,26 @@ async def test_abandon_of_a_young_reservation_is_refused_after_an_env_switch(
     assert (await abandon(owner, rid)).json()["state"] == "abandoned"
 
 
+async def test_abandon_of_a_young_reservation_is_refused_after_a_client_change(
+    owner: Owner, app: FastAPI, fake: FakePlaid
+) -> None:
+    rid = await reserve(owner)
+    original_client_id = app.state.settings.plaid_client_id
+    app.state.settings.plaid_client_id = "another-client-id"
+    before = len(fake.requests)
+
+    r = await abandon(owner, rid)
+
+    assert r.status_code == 409 and r.json()["error"]["code"] == "conflict"
+    assert "switch back to those keys" in r.json()["error"]["message"]
+    assert len(fake.requests) == before
+    row = await slot_row(app, hid_of(owner), rid)
+    assert row.state == "reserved" and row.link_token_enc is not None
+
+    app.state.settings.plaid_client_id = original_client_id
+    assert (await abandon(owner, rid)).json()["state"] == "abandoned"
+
+
 async def test_abandon_of_an_aged_reservation_after_an_env_switch_proceeds(
     owner: Owner, app: FastAPI, fake: FakePlaid, monkeypatch: pytest.MonkeyPatch
 ) -> None:

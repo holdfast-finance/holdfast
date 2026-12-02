@@ -688,9 +688,9 @@ class PlaidLinkService:
 
         While the reservation is under 4 hours old and holds a sealed token, Plaid is asked
         first, and anything that stops the question refuses (Plaid unreachable or refusing, a
-        different ``PLAID_ENV``, an unreadable token): Link may have made an Item the ledger
-        hasn't seen. Once the reservation is older, the token has expired and the owner's
-        phrase is enough.
+        different ``PLAID_ENV`` or client fingerprint, an unreadable token): Link may have made
+        an Item the ledger hasn't seen. Once the reservation is older, the token has expired
+        and the owner's phrase is enough.
         """
         require_owner(self.principal)
         require_fresh(self.principal)
@@ -704,6 +704,7 @@ class PlaidLinkService:
             if slot.state not in {"reserved", "unknown"}:
                 raise ApiError("conflict", "That reservation is already settled.")
             sealed, env, created = slot.link_token_enc, slot.env, slot.created_at
+            slot_fp = slot.client_fp
         young = datetime.now(UTC) - created < timedelta(hours=RESERVATION_TTL_HOURS)
         if sealed is not None and young:
             # While the token is live, Link may have created an Item that only Plaid can see.
@@ -712,7 +713,13 @@ class PlaidLinkService:
                 raise ApiError(
                     "conflict", f"This link was started in {env}; switch back to {env} to resolve."
                 )
-            creds, _fp = self._credentials()
+            creds, fp = self._credentials()
+            if slot_fp != fp:
+                raise ApiError(
+                    "conflict",
+                    "The Plaid keys changed since this link began; switch back to those keys "
+                    "to resolve.",
+                )
             try:
                 token = crypto.open(sealed, self._slot_ctx(hid, reservation_id), key=self._key())
             except crypto.CryptoError:
