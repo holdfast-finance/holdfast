@@ -7,6 +7,7 @@ from datetime import date, datetime
 from typing import Literal
 
 from app.schemas.common import Model, MoneyStr
+from app.schemas.ledger import AccountOwnerKind, AccountVisibility
 
 ReconcileStatus = Literal["pending", "reconciled", "needs_review", "accepted"]
 RunStatus = Literal["queued", "running", "succeeded", "failed"]
@@ -67,6 +68,8 @@ class ImportBlockOut(ReconcileNumbers):
     run_id: uuid.UUID
     account_id: uuid.UUID
     account_name: str
+    account_owner: AccountOwnerKind
+    account_visibility: AccountVisibility
     currency: str
     reconcile_status: ReconcileStatus
     period_start: date | None

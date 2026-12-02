@@ -66,6 +66,7 @@ from app.security.ratelimit import RateLimiter
 from app.services import audit
 from app.services.context import RequestContext
 from app.services.errors import ApiError
+from app.services.ledger import account_owner_kind
 from app.services.sessions import Principal
 from app.services.statement_import import (
     AccountNotVisibleError,
@@ -676,22 +677,32 @@ class ImportService:
             return []
         created = {r.run_id: r.created for r in results}
         stmt = (
-            select(ImportRun, Account.name, Account.currency)
+            select(ImportRun, Account)
             .join(Account, Account.id == ImportRun.account_id)
             .where(ImportRun.id.in_(created))
         )
         async with self._session() as s:
-            rows = {run.id: (run, name, cur) for run, name, cur in (await s.execute(stmt)).all()}
+            rows = {run.id: (run, account) for run, account in (await s.execute(stmt)).all()}
         out: list[ImportBlockOut] = []
         for r in results:
-            run, name, cur = rows[r.run_id]
+            row = rows.get(r.run_id)
+            if row is None:
+                # Ownership may change between the import's commit and this person-scoped read.
+                raise UploadRefused(
+                    "account_not_visible", "conflict", "That statement's account couldn't be opened."
+                )
+            run, account = row
             out.append(
                 ImportBlockOut.model_validate(
                     {
                         "run_id": run.id,
                         "account_id": r.account_id,
-                        "account_name": name,
-                        "currency": cur,
+                        "account_name": account.name,
+                        "account_owner": account_owner_kind(
+                            account.owner_person_id, self.principal.person_id
+                        ),
+                        "account_visibility": account.visibility,
+                        "currency": account.currency,
                         "reconcile_status": run.reconcile_status,
                         "period_start": run.period_start,
                         "period_end": run.period_end,

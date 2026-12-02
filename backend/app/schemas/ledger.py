@@ -11,6 +11,7 @@ from pydantic import Field
 from app.schemas.common import DecimalStr, Model, MoneyStr
 
 AccountVisibility = Literal["private", "shared", "summary_only"]
+AccountOwnerKind = Literal["me", "joint", "other"]
 AccountType = Literal["depository", "credit", "loan", "investment", "other"]
 AccountSource = Literal["plaid", "simplefin", "import", "manual"]
 ReconcileStatus = Literal["pending", "reconciled", "needs_review", "accepted"]
@@ -28,6 +29,10 @@ class AccountOut(Model):
     mask: str | None  # at most the last four digits, never a full number
     currency: str
     visibility: AccountVisibility
+    owner: AccountOwnerKind
+    owner_person_id: uuid.UUID | None
+    can_edit: bool
+    can_change_owner: bool
     is_hidden: bool
     # Live rows only (superseded rows excluded), so these match what the transaction list shows.
     transaction_count: int

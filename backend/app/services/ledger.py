@@ -40,6 +40,7 @@ from app.models import (
 from app.schemas.ledger import (
     AccountList,
     AccountOut,
+    AccountOwnerKind,
     CategorySource,
     CurrencyTotals,
     Direction,
@@ -179,6 +180,87 @@ def _api_error(exc: Exception) -> ApiError:
     return ApiError("server_error", "Something went wrong on our side.")
 
 
+def account_owner_kind(
+    owner_person_id: uuid.UUID | None, person_id: uuid.UUID | None
+) -> AccountOwnerKind:
+    if owner_person_id is None:
+        return "joint"
+    return "me" if owner_person_id == person_id else "other"
+
+
+async def read_accounts(
+    s: AsyncSession, principal: Principal, *, account_id: uuid.UUID | None = None
+) -> list[AccountOut]:
+    live = (
+        select(
+            Transaction.account_id.label("account_id"),
+            func.count().label("n"),
+            func.min(Transaction.posted_date).label("first"),
+            func.max(Transaction.posted_date).label("last"),
+        )
+        .where(Transaction.superseded_by_id.is_(None))
+        .group_by(Transaction.account_id)
+    )
+    newest = (
+        select(BalanceSnapshot.account_id, BalanceSnapshot.current, BalanceSnapshot.as_of_date)
+        .ext(distinct_on(BalanceSnapshot.account_id))
+        .order_by(BalanceSnapshot.account_id, BalanceSnapshot.as_of_date.desc())
+    )
+    if account_id is not None:
+        live = live.where(Transaction.account_id == account_id)
+        newest = newest.where(BalanceSnapshot.account_id == account_id)
+    live_rows = live.subquery()
+    newest_balances = newest.subquery()
+    stmt = (
+        select(
+            Account,
+            Institution.name,
+            func.coalesce(live_rows.c.n, 0),
+            live_rows.c.first,
+            live_rows.c.last,
+            newest_balances.c.current,
+            newest_balances.c.as_of_date,
+        )
+        .outerjoin(BankConnection, BankConnection.id == Account.bank_connection_id)
+        .outerjoin(Institution, Institution.id == BankConnection.institution_id)
+        .outerjoin(live_rows, live_rows.c.account_id == Account.id)
+        .outerjoin(newest_balances, newest_balances.c.account_id == Account.id)
+        .order_by(Account.name, Account.id)
+    )
+    if account_id is not None:
+        stmt = stmt.where(Account.id == account_id)
+    rows = (await s.execute(stmt)).all()
+    person_id = principal.person_id
+    return [
+        AccountOut.model_validate(
+            {
+                "id": a.id,
+                "name": a.name,
+                "type": a.type,
+                "source": a.source,
+                "institution_name": inst,
+                "mask": a.mask,
+                "currency": a.currency,
+                "visibility": a.visibility,
+                "owner": account_owner_kind(a.owner_person_id, person_id),
+                "owner_person_id": a.owner_person_id,
+                "can_edit": person_id is not None
+                and (a.owner_person_id is None or a.owner_person_id == person_id),
+                "can_change_owner": person_id is not None
+                and (a.owner_person_id == person_id
+                     or (a.owner_person_id is None and principal.is_owner)),
+                "is_hidden": a.is_hidden,
+                "transaction_count": n,
+                "earliest_posted_date": first,
+                "latest_posted_date": last,
+                "latest_balance": balance,
+                "latest_balance_as_of": as_of if balance is not None else None,
+            }
+        )
+        for a, inst, n, first, last, balance, as_of in rows
+    ]
+
+
 class LedgerService:
     def __init__(self, ctx: RequestContext, principal: Principal) -> None:
         self.ctx = ctx
@@ -190,64 +272,8 @@ class LedgerService:
         )
 
     async def accounts(self) -> AccountList:
-        live = (
-            select(
-                Transaction.account_id.label("account_id"),
-                func.count().label("n"),
-                func.min(Transaction.posted_date).label("first"),
-                func.max(Transaction.posted_date).label("last"),
-            )
-            .where(Transaction.superseded_by_id.is_(None))
-            .group_by(Transaction.account_id)
-            .subquery()
-        )
-        newest = (
-            select(BalanceSnapshot.account_id, BalanceSnapshot.current, BalanceSnapshot.as_of_date)
-            .ext(distinct_on(BalanceSnapshot.account_id))
-            .order_by(BalanceSnapshot.account_id, BalanceSnapshot.as_of_date.desc())
-            .subquery()
-        )
-        stmt = (
-            select(
-                Account,
-                Institution.name,
-                func.coalesce(live.c.n, 0),
-                live.c.first,
-                live.c.last,
-                newest.c.current,
-                newest.c.as_of_date,
-            )
-            .outerjoin(BankConnection, BankConnection.id == Account.bank_connection_id)
-            .outerjoin(Institution, Institution.id == BankConnection.institution_id)
-            .outerjoin(live, live.c.account_id == Account.id)
-            .outerjoin(newest, newest.c.account_id == Account.id)
-            .order_by(Account.name, Account.id)
-        )
         async with self._session() as s:
-            rows = (await s.execute(stmt)).all()
-        return AccountList(
-            items=[
-                AccountOut.model_validate(
-                    {
-                        "id": a.id,
-                        "name": a.name,
-                        "type": a.type,
-                        "source": a.source,
-                        "institution_name": inst,
-                        "mask": a.mask,
-                        "currency": a.currency,
-                        "visibility": a.visibility,
-                        "is_hidden": a.is_hidden,
-                        "transaction_count": n,
-                        "earliest_posted_date": first,
-                        "latest_posted_date": last,
-                        "latest_balance": balance,
-                        "latest_balance_as_of": as_of if balance is not None else None,
-                    }
-                )
-                for a, inst, n, first, last, balance, as_of in rows
-            ]
-        )
+            return AccountList(items=await read_accounts(s, self.principal))
 
     def _base(self, *cols: Any) -> Select[Any]:
         return (
